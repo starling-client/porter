@@ -44,20 +44,37 @@ export function arruma(ocupado = () => false) {
   if (n) console.log(`arrumou ${n} pastas de projetos parados`);
 }
 
-/** Comeca do projeto feito a mao, se houver, ou do que o gerador monta a partir do link ou nome. */
-export async function criar(pedido) {
+function temEspaco() {
   const disco = fs.statfsSync(DADOS);
   // No WSL o disco e virtual e diz ter 1 TB; la conta o que ja foi usado, que e o que ocupa o PC.
   const usado = (disco.blocks - disco.bfree) * disco.bsize, teto = Number(process.env.PORTER_DISCO_MAX ?? Infinity), folga = Number(process.env.PORTER_DISCO_LIVRE ?? 3e9);
   if (disco.bavail * disco.bsize < folga || usado > teto) { console.log('DISCO CHEIO'); throw new Recusa('The server has no room for new projects right now. Projects already started still work. Try again later.'); }
+}
+// O codigo e a unica chave do projeto, por isso nao pode ser facil de adivinhar.
+const codigoNovo = (mod) => `${mod}-${Array.from({ length: 10 }, () => LETRAS[randomInt(LETRAS.length)]).join('')}`;
+
+/** Comeca do projeto feito a mao, se houver, ou do que o gerador monta a partir do link ou nome. */
+export async function criar(pedido) {
+  temEspaco();
   const feito = mods().find((m) => m === pedido.trim().replace(/^.*modrinth\.com\/(?:mod|project)\//i, '').replace(/[/?#].*$/, '').toLowerCase().replace(/\s+/g, '-'));
   const { slug: mod, alvo } = feito ? { slug: feito, alvo: path.join(MODELOS, feito) } : await (await import('./gerador.mjs')).gera(pedido);
-  // O codigo e a unica chave do projeto, por isso nao pode ser facil de adivinhar.
-  const codigo = `${mod}-${Array.from({ length: 10 }, () => LETRAS[randomInt(LETRAS.length)]).join('')}`;
+  const codigo = codigoNovo(mod);
   fs.cpSync(alvo, path.join(DADOS, codigo), { recursive: true });
   fs.writeFileSync(path.join(DADOS, codigo, '.modelo'), path.relative(feito ? MODELOS : DADOS, alvo));
   return codigo;
 }
+
+/** Uma copia de um port enviado, para outra pessoa continuar. O projeto de quem enviou nao muda. */
+export function copiar({ dir, project, mod }) {
+  temEspaco();
+  const novo = codigoNovo(mod), alvo = path.join(DADOS, novo), velho = path.join(DADOS, project, '.modelo');
+  for (const n of listar(dir)) if (n !== 'submission.json') { fs.mkdirSync(path.dirname(path.join(alvo, n)), { recursive: true }); fs.copyFileSync(path.join(dir, n), path.join(alvo, n)); }
+  if (fs.existsSync(velho)) fs.copyFileSync(velho, path.join(alvo, '.modelo'));
+  fs.writeFileSync(path.join(alvo, '.base'), path.basename(dir));
+  return novo;
+}
+/** O envio que este projeto continua, ou null. */
+export const base = (raiz) => { try { return fs.readFileSync(path.join(raiz, '.base'), 'utf8'); } catch { return null; } };
 
 /** O projeto inicial de onde este saiu, ou null se nao existe mais. */
 export function modelo(raiz) {
