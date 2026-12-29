@@ -58,7 +58,8 @@ async function testes(raiz) {
     for (const nome of listar(raiz).filter((n) => n.endsWith('.rs'))) {
       const fonte = ler(raiz, nome);
       if (!fonte.includes('#[test]')) continue;
-      if (/\b(mod_api|crate)\b/.test(fonte)) { saida.push({ nome, pulado: true }); continue; }
+      // So conta no codigo: falar da API num comentario nao faz pular os testes.
+      if (/\b(mod_api|crate)\b/.test(fonte.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ''))) { saida.push({ nome, pulado: true }); continue; }
       const wasm = path.join(tmp, 't.wasm');
       const c = await roda('rustc', [`+${RUST}`, '--edition', '2024', '--test', '--target', 'wasm32-wasip1', '-A', 'dead_code', nome, '-o', wasm], { cwd: raiz, prazo: 60_000 });
       if (c.codigo) { saida.push({ nome, erro: c.estourou ? 'took too long to compile' : limpa(c.saida, raiz) }); continue; }
