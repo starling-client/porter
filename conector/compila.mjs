@@ -1,4 +1,5 @@
 // Compila um projeto e roda os testes das contas.
+import { acerta, paraEstavel } from './smod.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -129,7 +130,7 @@ async function empacota(raiz) {
   const chave = fs.readFileSync(arq, 'utf8'), alvo = path.join(TESTES, `${chave}.smod`);
   fs.mkdirSync(TESTES, { recursive: true });
   // Troca de uma vez: quem estiver baixando nunca pega um arquivo pela metade.
-  fs.copyFileSync(path.join(saida, feito), `${alvo}.novo`); fs.renameSync(`${alvo}.novo`, alvo);
+  fs.writeFileSync(`${alvo}.novo`, paraEstavel(fs.readFileSync(path.join(saida, feito)))); fs.renameSync(`${alvo}.novo`, alvo);
   return `${chave}/${feito}`;
 }
 // Empacotar baixa uma parte do SDK, e a rede as vezes cai no meio.
@@ -146,7 +147,10 @@ export function separa(smod) {
 /** O .smod de um link, ou null. A chave so serve para baixar: nao diz qual e o projeto nem o abre. */
 export function pacote(chave) {
   const f = path.join(TESTES, `${chave}.smod`);
-  return /^[0-9a-f]{32}$/.test(chave) && fs.existsSync(f) ? f : null;
+  if (!/^[0-9a-f]{32}$/.test(chave) || !fs.existsSync(f)) return null;
+  // Pacotes feitos antes desta regra: o mesmo link passa a servir.
+  try { acerta(f); } catch (e) { console.error(`acertar ${chave.slice(0, 6)}:`, e.message); }
+  return f;
 }
 
 // Um projeto nunca compila duas vezes ao mesmo tempo; projetos diferentes, ate AO_MESMO_TEMPO.
