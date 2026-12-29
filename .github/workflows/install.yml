@@ -1,0 +1,20 @@
+name: Install on a clean server
+on:
+  push: { branches: [main], paths: [install.sh, update.sh, '*.service', '*.timer', .github/**] }
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - run: |
+          printf 'PORTER_URL=https://porter-ci.invalid\nPORTER_DISCORD_ID=1\nPORTER_DISCORD_SECRET=x\nPORTER_PORTA=4821\nPORTER_REVISORES=1:ci\n' > porter.env
+          echo "apparmor: $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)"
+          sudo bash install.sh
+          sudo runuser -u porter -- env PORTER_DADOS=/var/lib/porter/dados /opt/porter/node/bin/node /opt/porter/conector/convites.mjs cria 1 https://porter-ci.invalid
+          sudo /opt/porter/node/bin/node .github/try.mjs 4821 porter-ci.invalid /var/lib/porter/dados
+      - if: failure()
+        run: sudo journalctl -u porter -n 50 --no-pager
