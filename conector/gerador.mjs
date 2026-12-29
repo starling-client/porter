@@ -1,0 +1,201 @@
+// Faz um projeto a partir de um mod do Modrinth: confere a licenca, usa o Hopper (MIT) para o
+// esqueleto e o Vineflower para trazer o codigo original. O que vem do mod e so lido, nunca executado.
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { LINUX, OPT, caixa } from './caixa.mjs';
+import { DADOS, DEMOROU, Recusa, emTempo } from './projeto.mjs';
+
+const RAIZ = path.join(import.meta.dirname, '..');
+export const HOPPER = process.env.PORTER_HOPPER ?? (LINUX ? path.join(OPT, 'hopper/hopper') : path.join(RAIZ, 'hopper/cli/hopper/hopper.exe'));
+const VINEFLOWER = process.env.PORTER_VINEFLOWER ?? (LINUX ? path.join(OPT, 'vineflower/vineflower.jar') : path.join(RAIZ, 'dl/vineflower/vineflower.jar'));
+// Aumentar quando o projeto inicial mudar: os guardados da versao antiga deixam de ser usados.
+const VERSAO = 'g2';
+const JOGO = '26.3', MAX_JAR = 20e6, MAX_JAVA = 400_000;
+// Bibliotecas que o mod traz copiadas dentro do proprio pacote (no JEI sao 2 de cada 3 classes): nao sao codigo dele.
+const EMBUTIDA = '(modshade|shaded|relocated|repackaged)';
+const SLUG = /^[a-zA-Z0-9][a-zA-Z0-9_-]{1,63}$/;
+
+function roda(cmd, args, cwd, prazo, { pasta, rede = false } = {}) {
+  return new Promise((ok) => {
+    let s = '';
+    const env = Object.fromEntries(['SystemRoot', 'SystemDrive', 'windir', 'TEMP', 'TMP', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'PATH', 'HOME'].filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
+    // Na caixa so aparece a pasta temporaria deste mod.
+    if (LINUX) [cmd, args] = caixa(cmd, args, { cwd, rede, escreve: { [pasta]: pasta } });
+    const p = spawn(cmd, args, { cwd: LINUX ? '/' : cwd, env, windowsHide: true, timeout: prazo, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'] });
+    const soma = (d) => { if (s.length < 400_000) s += d; };
+    p.stdout.on('data', soma); p.stderr.on('data', soma);
+    p.on('error', (e) => ok({ codigo: -1, s: String(e) }));
+    p.on('close', (codigo) => ok({ codigo, s }));
+  });
+}
+async function modrinth(caminho) {
+  const r = await fetch(`https://api.modrinth.com/v2/${caminho}`, { headers: { 'user-agent': 'starling-porter' }, signal: AbortSignal.timeout(20_000) }).catch(() => null);
+  if (r?.status === 404) return null;
+  if (!r?.ok) throw new Recusa('Modrinth did not answer. Try again in a minute.');
+  return r.json();
+}
+
+/** Acha o mod pelo link, pelo slug ou pelo nome. */
+export async function acha(pedido) {
+  const texto = pedido.trim(), link = texto.match(/modrinth\.com\/(?:mod|project)\/([\w-]+)/i)?.[1];
+  if (!link && /^https?:|\.com\b/i.test(texto)) throw new Recusa('Only Modrinth links work. If the mod is on Modrinth too, pass its name.');
+  const slug = link ?? texto.toLowerCase().replace(/['’]/g, '').replace(/[\s_]+/g, '-');
+  const p = SLUG.test(slug) ? await modrinth(`project/${slug}`) : null;
+  if (p?.project_type === 'mod') return p;
+  if (link) throw new Recusa('This link is not a mod on Modrinth.');
+  const { hits } = await modrinth(`search?limit=5&query=${encodeURIComponent(texto.slice(0, 80))}&facets=${encodeURIComponent('[["project_type:mod"]]')}`);
+  const igual = hits.find((h) => h.title.toLowerCase() === texto.toLowerCase());
+  if (igual) return modrinth(`project/${igual.slug}`);
+  throw new Recusa(hits.length ? `No mod has exactly this name. Ask the user which one it is, then pass its slug:\n${hits.map((h) => `${h.slug} (${h.title} by ${h.author})`).join('\n')}` : 'No mod with this name was found on Modrinth.');
+}
+
+async function versao(slug) {
+  const todas = (await modrinth(`project/${slug}/version?include_changelog=false`)).filter((v) => v.loaders.some((l) => ['fabric', 'neoforge'].includes(l)));
+  const nota = (v) => (v.game_versions.includes(JOGO) ? 4 : 0) + (v.loaders.includes('fabric') ? 1 : 0);
+  // Antes da 26.1 o jogo tinha os nomes embaralhados: o codigo do mod sai ilegivel.
+  const v = todas.filter((x) => x.game_versions.some((g) => /^(2[6-9]|[3-9]\d)\./.test(g))).sort((a, b) => nota(b) - nota(a) || b.date_published.localeCompare(a.date_published))[0];
+  if (!v) throw new Recusa('This mod has no Fabric or NeoForge file for Minecraft 26.1 or newer, and older ones cannot be read yet.');
+  return v;
+}
+
+const texto = (raiz, n) => fs.readFileSync(path.join(raiz, n), 'utf8').replaceAll('\r', '');
+const fazendo = new Map();
+// Ler um mod gasta uns 700 MB: dois por vez, os outros esperam.
+const espera = [];
+let livres = Number(process.env.PORTER_GERA ?? 2);
+async function naVez(f) {
+  if (livres > 0) livres--;
+  else if (espera.length >= 20) throw new Recusa('The server is busy right now. Try again in a minute.');
+  else await new Promise((ok) => espera.push(ok));
+  try { return await f(); } finally { const outro = espera.shift(); if (outro) outro(); else livres++; }
+}
+/** Devolve a pasta do projeto inicial, feita uma vez por versao do mod. */
+export async function gera(pedido) {
+  const p = await acha(pedido), v = await versao(p.slug);
+  const slug = p.slug.toLowerCase().replaceAll('_', '-'), alvo = path.join(DADOS, 'gerados', `${slug}-${v.id}-${VERSAO}`);
+  if (!fs.existsSync(alvo)) {
+    if (!fazendo.has(alvo)) {
+      const obra = naVez(() => monta(p, v, alvo));
+      fazendo.set(alvo, obra);
+      // Uma falha fica guardada um pouco: quem estava esperando em outra chamada recebe o motivo em vez de recomecar.
+      obra.then(() => fazendo.delete(alvo), () => setTimeout(() => fazendo.delete(alvo), 45_000).unref());
+    }
+    if (await emTempo(fazendo.get(alvo)) === DEMOROU) throw new Recusa('STILL READING the mod. Nothing is wrong: call open_project again now with the same "mod" to keep waiting.');
+  }
+  return { slug, alvo };
+}
+
+async function monta(p, v, alvo) {
+  const f = v.files.find((x) => x.primary) ?? v.files[0], jogo = v.game_versions.includes(JOGO) ? JOGO : v.game_versions.filter((g) => /^\d+\.\d+(\.\d+)?$/.test(g)).at(-1);
+  if (!f || f.size > MAX_JAR) throw new Recusa('This mod file is too big to port here.');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'porter-gera-'));
+  try {
+    const baixa = async () => {
+      const r = await fetch(f.url, { signal: AbortSignal.timeout(40_000) }).catch(() => null);
+      if (!r?.ok) throw new Recusa('The mod could not be downloaded from Modrinth. Try again in a minute.');
+      const b = Buffer.from(await r.arrayBuffer());
+      if (createHash('sha512').update(b).digest('hex') !== f.hashes.sha512) throw new Recusa('The downloaded mod does not match Modrinth. Try again.');
+      fs.writeFileSync(path.join(tmp, 'mod.jar'), b);
+      return roda('java', ['-Xmx512m', '-jar', VINEFLOWER, '--log-level=error', '--thread-count=4', `--excluded-classes=.*/${EMBUTIDA}/.*`, path.join(tmp, 'mod.jar'), path.join(tmp, 'java')], tmp, 60_000, { pasta: tmp });
+    };
+    const [d, h] = await Promise.all([baixa(), roda(HOPPER, ['port', p.slug, '--target', 'sunrise', '--game', jogo, '--out', path.join(tmp, 'projeto')], path.dirname(HOPPER), 60_000, { pasta: tmp, rede: true })]);
+    const proj = path.join(tmp, 'projeto');
+    if (h.codigo || !fs.existsSync(path.join(proj, 'sunrise-mod.toml'))) {
+      console.log(`hopper recusou ${p.slug}: ${h.s.slice(0, 600)}`);
+      if (/429|rate.?limit/i.test(h.s)) throw new Recusa('Modrinth is busy. Try again in a minute.');
+      if (/custom license|can't be ported|All Rights Reserved/i.test(h.s)) throw new Recusa('The license of this mod does not allow sharing a port. Tell the user they need the author\'s permission, or another mod.');
+      const lic = h.s.match(/^License: (.*)$/m)?.[1];
+      throw new Recusa(lic && !/\(Ok\)/i.test(lic) ? `The license of this mod does not allow sharing a port: ${lic}. Tell the user they need the author's permission, or another mod.` : 'A starter project could not be made for this mod. Tell the user this one does not work yet and suggest trying another.');
+    }
+    const fontes = fs.existsSync(path.join(tmp, 'java')) ? fs.readdirSync(path.join(tmp, 'java'), { recursive: true }).filter((n) => n.endsWith('.java')) : [];
+    if (d.codigo || /OutOfMemoryError/.test(d.s)) {
+      console.log(`vineflower falhou em ${p.slug}: codigo ${d.codigo} ${d.s.slice(-300)}`);
+      throw new Recusa('Our server ran out of time or memory reading this mod. This is a limit of our server, not a problem with the mod or the link. Tell the user exactly that and suggest a smaller mod for now.');
+    }
+    if (!fontes.length) throw new Recusa('The code of this mod could not be read, so it cannot be ported here.');
+    const total = fontes.reduce((s, n) => s + fs.statSync(path.join(tmp, 'java', n)).size, 0);
+    if (total > MAX_JAVA) throw new Recusa(`This mod is too big to port here for now (${Math.round(total / 1000)} KB of code; the limit is ${MAX_JAVA / 1000} KB). The mod itself is fine: this is our limit. Tell the user exactly that and suggest a smaller mod; do not offer another big one.`);
+    for (const n of fontes) { const d = path.join(proj, 'original', n); fs.mkdirSync(path.dirname(d), { recursive: true }); fs.copyFileSync(path.join(tmp, 'java', n), d); }
+    const fora = recursos(path.join(tmp, 'java'), proj);
+    // Um jar pode trazer outros dentro; o codigo deles nao aparece em original/.
+    const nomes = fs.readFileSync(path.join(tmp, 'mod.jar')).toString('latin1');
+    const dentro = nomes.match(/META-INF\/(?:jars|jarjar)\/[\w.+-]+\.jar/g) ?? [];
+    dentro.push(...(nomes.match(new RegExp(`[\\w/]+/${EMBUTIDA}/(?=[\\w/$-]+\\.class)`, 'g')) ?? []).map((n) => `/${n.slice(0, -1).replaceAll('/', '.')}`));
+    // O mod pode trazer arquivos para outros mods (ex.: o Controlify); a ferramenta exige que esses nomes sejam declarados.
+    const toml = texto(proj, 'sunrise-mod.toml'), meu = toml.match(/^id = "([^"]+)"/m)?.[1];
+    const nomesDe = ['assets', 'data'].map((x) => path.join(proj, x)).filter((x) => fs.existsSync(x)).flatMap((x) => fs.readdirSync(x));
+    const outrosNomes = [...new Set(nomesDe)].filter((n) => ![meu, 'minecraft', 'c', 'neoforge'].includes(n) && /^[a-z0-9_.-]+$/.test(n)).sort();
+    if (outrosNomes.length && !/^namespaces/m.test(toml)) fs.writeFileSync(path.join(proj, 'sunrise-mod.toml'), toml.replace(/^capabilities = .*$/m, (l) => `${l}\nnamespaces = ${JSON.stringify(outrosNomes)}`));
+    await completa(proj, p, v, h.s, [...new Set(dentro.map((n) => n.split('/').at(-1)))], fora);
+    fs.mkdirSync(path.dirname(alvo), { recursive: true });
+    // Copia e renomeia: quem olhar no meio nunca ve um projeto pela metade.
+    fs.cpSync(proj, `${alvo}.tmp`, { recursive: true }); fs.renameSync(`${alvo}.tmp`, alvo);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }); }
+}
+
+/** O Hopper so traz o idioma ingles. Sem as imagens, sons e outros idiomas o port compila, mas nada aparece no jogo. */
+function recursos(de, para) {
+  let cabe = 15e6;
+  const fora = [];
+  for (const sub of ['assets', 'data'].filter((n) => fs.existsSync(path.join(de, n)))) for (const d of fs.readdirSync(path.join(de, sub), { recursive: true, withFileTypes: true })) {
+    if (!d.isFile()) continue;
+    if (!/\.(?:png|json|mcmeta|ogg|fsh|vsh|glsl|txt|ttf|otf|nbt|mcfunction|bbmodel|obj|mtl|properties)$/i.test(d.name)) { if (!/\.(?:java|class)$/i.test(d.name)) fora.push(path.relative(de, path.join(d.parentPath, d.name)).replaceAll('\\', '/')); continue; }
+    const a = path.join(d.parentPath, d.name), b = path.join(para, path.relative(de, a));
+    if (fs.existsSync(b)) continue;
+    cabe -= fs.statSync(a).size;
+    if (cabe < 0) throw new Recusa('The images and sounds of this mod are too big to port here for now (the limit is 15 MB). This is our limit, the mod is fine. Suggest a smaller mod.');
+    fs.mkdirSync(path.dirname(b), { recursive: true }); fs.copyFileSync(a, b);
+  }
+  return fora;
+}
+
+async function completa(proj, p, v, relatorio, dentro, fora) {
+  for (const n of ['AGENTS.md', 'CLAUDE.md']) fs.rmSync(path.join(proj, n), { force: true });
+  const { citados } = await import('./consulta.mjs');
+  const leia = texto(proj, 'README.md'), porting = texto(proj, 'PORTING.md').replace(/^# .*\n/, ''), lib = texto(proj, 'src/lib.rs');
+  const corta = (t) => t.match(/^## (Converted code|Not ported)[\s\S]*/m)?.[0] ?? '';
+  fs.writeFileSync(path.join(proj, 'PORTING.md'), `# ${p.title}: how to finish the port
+
+This guide was made automatically from the mod's file (version ${v.version_number}, for Minecraft ${v.game_versions.join(', ')}). The port targets Minecraft ${JOGO}. The notes below say where each part goes; they can be incomplete. The truth about what the mod does is the Java code in original/.
+
+## Phases
+
+1. **Plan.** Read original/ and list every feature in PROGRESS.md: what it does, which hook or call it will use, and what has no equivalent. Look up what you are missing with look_up before writing code.
+2. **Logic.** Put the calculations in their own file in src/ that does not use mod_api, with #[test] functions whose expected values come from the Java.
+3. **Hooks.** Fill the hooks in src/lib.rs, one feature at a time. Compile after each one.
+4. **Check.** Compare with original/ again, feature by feature. Remove every TODO that is done. Write in PROGRESS.md the known differences and a table of what to test in the game and what should happen.
+
+Settings the original keeps in a config file or screen: keep them if the API has a way (look up "setting"); otherwise use the original's default values and write it down as a difference.
+Mixins on the game's own functions are not available here: use hooks. If a feature has no hook, that is a known difference.
+${porting}
+${corta(leia)}`);
+  fs.mkdirSync(path.join(proj, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(proj, 'docs/API.md'), `# API for this port
+
+Signatures of what the guide mentions. For anything else use look_up; never invent a name. In code the crate is \`mod_api\`. Arguments named \`_\` have no published name.
+
+Hooks take \`&self\` and may run on more than one thread: keep changing state in a \`static STATE: Mutex<State>\` and do not hold the lock while calling something that takes it too. A single-player world runs the client and the server in the same process: check the side.
+
+\`\`\`text
+${citados(`${porting}\n${lib}`)}\`\`\`
+`);
+  fs.writeFileSync(path.join(proj, 'PROGRESS.md'), `# Where we stopped
+
+- **Done:** starter project with empty hooks. It does nothing in the game yet.
+- **Next step:** phase 1 of PORTING.md.
+- **Automatic check of the original:** ${relatorio.match(/Verdict:[\s\S]*?\n(.*)/)?.[1]?.trim() ?? 'not available'}
+${dentro.length ? `- **Not in original/:** the code of other libraries packed inside the mod (${dentro.join(', ')}). If a feature depends on it, say so instead of guessing.\n` : ''}${fora.length ? `- **Files of the mod that were not brought over:** ${fora.slice(0, 20).join(', ')}${fora.length > 20 ? ` and ${fora.length - 20} more` : ''}. If a feature needs one, write it down as a known difference and tell the user.\n` : ''}- **Decisions:** none yet.
+- **Open errors:** none.
+- **Tested in game:** nothing.
+
+| Phase | Status |
+|---|---|
+| 1. Plan | to do |
+| 2. Logic | to do |
+| 3. Hooks | to do |
+| 4. Check | to do |
+`);
+}

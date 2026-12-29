@@ -1,0 +1,13 @@
+id = "better_climbing"
+name = "Better Climbing"
+version = "0.1.0"
+description = "Improves a lot of things relating to climbing"
+authors = ["TODO"]
+license = "CC0-1.0"
+credits = "Port of Better Climbing by artemis (CC0-1.0, https://github.com/artemisSystem/better-climbing), started with Hopper. Not affiliated with the original."
+api = "0.2"
+side = "client"
+
+[native]
+game = "26.3"
+sunrise = "814d486a73389a36d02a4e5b1e04e43edd13a439"

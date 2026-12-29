@@ -1,0 +1,125 @@
+// Os projetos guardados em disco: abrir, salvar e o que um arquivo pode conter.
+import { randomInt } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+
+const AQUI = import.meta.dirname;
+export const DADOS = process.env.PORTER_DADOS ?? path.join(AQUI, 'dados');
+export const MODELOS = path.join(AQUI, 'modelos');
+const LETRAS = 'abcdefghjkmnpqrstuvwxyz23456789';
+const PODE_ESCREVER = /^(PROGRESS\.md|sunrise-mod\.toml|src\/(?:[a-z0-9_]+\/)*[a-z0-9_]+\.rs|(?:assets|data)\/(?:[a-z0-9_-]+\/)+[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.(?:json|mcmeta))$/;
+// Do sunrise-mod.toml so estas linhas mudam: licenca, autor e versao do jogo sao fixos.
+const semLivres = (t) => t.replaceAll('\r', '').split('\n').filter((l) => !/^(capabilities|description) = [^\n]*$/.test(l) && l.trim()).join('\n');
+const MAX_ARQUIVO = 200_000, MAX_ARQUIVOS = 40;
+
+export class Recusa extends Error {}
+
+// Aplicativos desistem de uma chamada longa; antes disso a gente responde "continue esperando" e o trabalho segue.
+export const DEMOROU = Symbol('demorou');
+export function emTempo(p, ms = Number(process.env.PORTER_PACIENCIA ?? 40_000)) {
+  let relogio;
+  return Promise.race([p, new Promise((ok) => { relogio = setTimeout(ok, ms, DEMOROU); })]).finally(() => clearTimeout(relogio));
+}
+
+export const mods = () => fs.readdirSync(MODELOS);
+
+export function pasta(codigo) {
+  if (!/^[a-z0-9-]+-[a-z0-9]{10}$/.test(codigo)) throw new Recusa('Invalid project code. Check that it was copied whole.');
+  const p = path.join(DADOS, codigo);
+  if (!fs.existsSync(p)) throw new Recusa('Project not found. Check the code.');
+  fs.writeFileSync(path.join(p, '.uso'), '');
+  return p;
+}
+
+// O que da para refazer: so isto sai de um projeto parado. O codigo da pessoa nunca e apagado.
+const CACHES = ['.casa', '.camada', '.pacote', '.sunrise', 'target'], PARADO = 2 * 86_400_000;
+export function arruma(ocupado = () => false) {
+  let n = 0;
+  for (const d of fs.readdirSync(DADOS, { withFileTypes: true })) {
+    if (!d.isDirectory() || !/^[a-z0-9-]+-[a-z0-9]{10}$/.test(d.name)) continue;
+    const p = path.join(DADOS, d.name), uso = path.join(p, '.uso');
+    if (ocupado(p) || Date.now() - fs.statSync(fs.existsSync(uso) ? uso : p).mtimeMs < PARADO) continue;
+    for (const c of CACHES) if (fs.existsSync(path.join(p, c))) { fs.rmSync(path.join(p, c), { recursive: true, force: true, maxRetries: 3 }); n++; }
+  }
+  if (n) console.log(`arrumou ${n} pastas de projetos parados`);
+}
+
+/** Comeca do projeto feito a mao, se houver, ou do que o gerador monta a partir do link ou nome. */
+export async function criar(pedido) {
+  const disco = fs.statfsSync(DADOS);
+  // No WSL o disco e virtual e diz ter 1 TB; la conta o que ja foi usado, que e o que ocupa o PC.
+  const usado = (disco.blocks - disco.bfree) * disco.bsize, teto = Number(process.env.PORTER_DISCO_MAX ?? Infinity);
+  if (disco.bavail * disco.bsize < 3e9 || usado > teto) { console.log('DISCO CHEIO'); throw new Recusa('The server has no room for new projects right now. Projects already started still work. Try again later.'); }
+  const feito = mods().find((m) => m === pedido.trim().replace(/^.*modrinth\.com\/(?:mod|project)\//i, '').replace(/[/?#].*$/, '').toLowerCase().replace(/\s+/g, '-'));
+  const { slug: mod, alvo } = feito ? { slug: feito, alvo: path.join(MODELOS, feito) } : await (await import('./gerador.mjs')).gera(pedido);
+  // O codigo e a unica chave do projeto, por isso nao pode ser facil de adivinhar.
+  const codigo = `${mod}-${Array.from({ length: 10 }, () => LETRAS[randomInt(LETRAS.length)]).join('')}`;
+  fs.cpSync(alvo, path.join(DADOS, codigo), { recursive: true });
+  fs.writeFileSync(path.join(DADOS, codigo, '.modelo'), path.relative(feito ? MODELOS : DADOS, alvo));
+  return codigo;
+}
+
+/** O projeto inicial de onde este saiu, ou null se nao existe mais. */
+export function modelo(raiz) {
+  const p = path.join(raiz, '.modelo'), m = fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : path.basename(raiz).slice(0, -11);
+  return [path.join(MODELOS, m), path.join(DADOS, m)].find((x) => fs.existsSync(x)) ?? null;
+}
+
+export function listar(raiz, sub = '') {
+  return fs.readdirSync(path.join(raiz, sub), { withFileTypes: true }).flatMap((d) => {
+    const nome = sub ? `${sub}/${d.name}` : d.name;
+    if (d.name.startsWith('.') || d.name === 'target' || d.name === 'Cargo.lock') return [];
+    return d.isDirectory() ? listar(raiz, nome) : [nome];
+  });
+}
+
+const TEXTO = /\.(?:md|rs|toml|java|json|mcmeta|txt|fsh|vsh|glsl|mcfunction|properties|obj|mtl)$|(?:^|\/)LICENSE$/i;
+/** A imagem para a IA ver, ou null. Muito grande faria o aplicativo recusar a conversa inteira. */
+export function imagem(raiz, nome) {
+  if (!/\.png$/i.test(nome)) return null;
+  const b = fs.readFileSync(path.join(raiz, nome));
+  if (b.length < 32 || b.length > 700_000 || b.readUInt32BE(0) !== 0x89504e47) return null;
+  return Math.max(b.readUInt32BE(16), b.readUInt32BE(20)) <= 1500 ? b.toString('base64') : null;
+}
+/** O que mostrar no lugar de um arquivo que nao e texto. */
+export function resumo(raiz, nome) {
+  if (TEXTO.test(nome)) return null;
+  const b = fs.readFileSync(path.join(raiz, nome));
+  return /\.png$/i.test(nome) && b.length > 24 ? `image, ${b.readUInt32BE(16)}x${b.readUInt32BE(20)}` : `${b.length} bytes`;
+}
+
+export const ler = (raiz, nome) => {
+  if (!listar(raiz).includes(nome)) throw new Recusa(`There is no file ${nome}.`);
+  return fs.readFileSync(path.join(raiz, nome), 'utf8');
+};
+
+// Compilar ja pode ler arquivos do servidor (include_str!, env!, #[path]), entao isso nem e salvo.
+// A palavra e recusada em qualquer lugar: `use std::include_str as x` ou uma macro escondem a chamada.
+const PROIBIDO = [
+  [/\b(?:include|include_str|include_bytes)\b/, 'include!, include_str! and include_bytes!'],
+  [/\b(?:env|option_env)\b/, 'env! and std::env'],
+  // Um comentario no meio (path/**/=) tambem conta: sem isso, um erro de compilacao mostrava arquivos do servidor.
+  [/\bpath\s*(?:=|\/[*\/])/, '#[path = ...]'],
+  [/\bmacro_rules\b/, 'macro_rules!'],
+  [/\b(?:unsafe|extern|asm|global_asm|naked_asm)\b/, 'unsafe, extern and asm!'],
+  [/\b(?:fs|net|process|os)\s*(?:::|\/[*\/])|\bstd\s*::\s*\{[^;]*\b(?:fs|net|process|os)\b/, 'std::fs, std::net, std::process and std::os'],
+];
+
+export function salvar(raiz, arquivos) {
+  const ruins = [];
+  for (const { path: caminho, content: conteudo } of arquivos) {
+    if (!PODE_ESCREVER.test(caminho)) ruins.push(`${caminho}: only PROGRESS.md, .rs files in src/, .json and .mcmeta files in assets/ or data/ and the capabilities line of sunrise-mod.toml can be saved.`);
+    if (caminho === 'sunrise-mod.toml' && semLivres(conteudo) !== semLivres(ler(raiz, caminho))) ruins.push('sunrise-mod.toml: only the capabilities and description lines can change.');
+    if (Buffer.byteLength(conteudo) > MAX_ARQUIVO) ruins.push(`${caminho}: is over ${MAX_ARQUIVO / 1000} KB.`);
+    if (caminho.endsWith('.rs')) for (const [regra, nome] of PROIBIDO) if (regra.test(conteudo)) ruins.push(`${caminho}: cannot use ${nome} (not even in a comment). A mod does not need it.`);
+  }
+  if (new Set([...listar(raiz), ...arquivos.map((a) => a.path)].filter((n) => n.startsWith('src/'))).size > MAX_ARQUIVOS) ruins.push(`src/ is over ${MAX_ARQUIVOS} files.`);
+  if (ruins.length) throw new Recusa(`Nothing was saved.\n${ruins.join('\n')}`);
+  const copia = path.join(raiz, '.historico', new Date().toISOString().replace(/[:.]/g, '-'));
+  for (const { path: caminho, content: conteudo } of arquivos) {
+    const alvo = path.join(raiz, caminho);
+    if (fs.existsSync(alvo)) fs.cpSync(alvo, path.join(copia, caminho));
+    fs.mkdirSync(path.dirname(alvo), { recursive: true });
+    fs.writeFileSync(alvo, conteudo);
+  }
+}

@@ -1,0 +1,97 @@
+// Pagina onde os revisores leem um port, baixam o .smod e aprovam ou devolvem. Nada daqui publica na loja.
+import { createHash, randomBytes } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { envios, gravaFicha } from './biblioteca.mjs';
+import { imagem, listar } from './projeto.mjs';
+
+// PORTER_REVISORES=<id do Discord>:<nome>,...  Quem nao esta aqui nao entra.
+const REVISORES = new Map((process.env.PORTER_REVISORES ?? '').split(',').filter(Boolean).map((x) => { const i = x.indexOf(':'); return [x.slice(0, i), x.slice(i + 1)]; }));
+const sessoes = new Map(), DURA = 12 * 3_600_000;
+const resumo = (t) => createHash('sha256').update(t).digest('hex');
+const E = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+/** Depois do Discord dizer quem e. false se a pessoa nao revisa. */
+export function abreSessao(res, conta, seguro) {
+  if (!REVISORES.has(conta)) return false;
+  for (const [k, s] of sessoes) if (s.ate < Date.now()) sessoes.delete(k);
+  const t = randomBytes(32).toString('base64url');
+  sessoes.set(resumo(t), { conta, ate: Date.now() + DURA });
+  res.cookie('porter_review', t, { httpOnly: true, secure: seguro, sameSite: 'lax', maxAge: DURA, path: '/review' });
+  return true;
+}
+const quem = (req) => {
+  const t = /(?:^|;\s*)porter_review=([\w-]+)/.exec(req.get('cookie') ?? '')?.[1], s = t && sessoes.get(resumo(t));
+  return s && s.ate > Date.now() && REVISORES.has(s.conta) ? REVISORES.get(s.conta) : null;
+};
+
+const T = {
+  en: { t: 'Port review', entra: 'Sign in with Discord', so: 'Only reviewers can open this page.', fila: 'To review', feitos: 'Done', nada: 'Nothing here right now.', volta: 'All ports', por: 'by', notas: 'Notes from the port', ia: 'Automatic review', teste: 'Test file', como: 'In the launcher open Mods, paste this link in the search box and tap Import .smod. Then start the game, open Mods and tap Compile.', semteste: 'This version has no test file.', codigo: 'Code', novo: 'changed since the last version', orig: 'Original Java', resto: 'Other files', imgs: 'Images', dec: 'Decision', testei: 'I tested this version in the game', com: 'Comment for the author (required to send back)', ap: 'Approve', dev: 'Send back', falta: 'To approve, tick that you tested it in the game.', faltac: 'To send back, write what has to change.', velho: 'Someone already decided this port, or a newer version arrived.', est: { waiting: 'waiting', approved: 'automatic review passed', held: 'sent back', accepted: 'approved', replaced: 'replaced by a newer version' } },
+  pt: { t: 'Revisão de ports', entra: 'Entrar com Discord', so: 'Só quem revisa pode abrir esta página.', fila: 'Para revisar', feitos: 'Resolvidos', nada: 'Nada aqui agora.', volta: 'Todos os ports', por: 'por', notas: 'Notas do port', ia: 'Revisão automática', teste: 'Arquivo de teste', como: 'No launcher abra Mods, cole este link na busca e toque em Import .smod. Depois inicie o jogo, abra Mods e toque em Compile.', semteste: 'Esta versão não tem arquivo de teste.', codigo: 'Código', novo: 'mudou desde a última versão', orig: 'Java original', resto: 'Outros arquivos', imgs: 'Imagens', dec: 'Decisão', testei: 'Testei esta versão no jogo', com: 'Comentário para o autor (obrigatório para devolver)', ap: 'Aprovar', dev: 'Devolver', falta: 'Para aprovar, marque que testou no jogo.', faltac: 'Para devolver, escreva o que precisa mudar.', velho: 'Alguém já decidiu este port, ou chegou uma versão mais nova.', est: { waiting: 'esperando', approved: 'passou na revisão automática', held: 'devolvido', accepted: 'aprovado', replaced: 'trocado por uma versão mais nova' } },
+};
+const idioma = (req) => (/^\s*pt/i.test(req.get('accept-language') ?? '') ? 'pt' : 'en');
+function pagina(req, res, corpo, status = 200) {
+  const l = idioma(req);
+  res.status(status).set({ 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'same-origin', 'x-frame-options': 'DENY', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'self' https://discord.com; frame-ancestors 'none'" });
+  res.send(`<!DOCTYPE html><html lang="${l === 'pt' ? 'pt-BR' : 'en'}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${T[l].t}</title><style>
+:root{color-scheme:light dark;--f:#f4f5f3;--c:#fff;--t:#1b211d;--s:#5b665f;--b:#d5dad6;--a:#1f6b4a;--at:#fff}@media(prefers-color-scheme:dark){:root{--f:#121513;--c:#1b201d;--t:#eef2ef;--s:#a3aea7;--b:#343c37;--a:#7fd0a8;--at:#10231a}}
+*{box-sizing:border-box}body{margin:0;background:var(--f);color:var(--t);font:16px/1.5 system-ui,sans-serif}main{max-width:900px;margin:0 auto;padding:24px 16px 64px}
+h1{font-size:24px;line-height:1.25;margin:0 0 4px}h2{font-size:18px;margin:32px 0 8px}p{margin:0 0 12px}a{color:var(--a)}.s{color:var(--s);font-size:14.5px}
+.l{display:block;padding:12px 0;border-top:1px solid var(--b);color:inherit;text-decoration:none}.l:hover b{text-decoration:underline}.x{white-space:pre-wrap;overflow-wrap:anywhere}
+details{border-top:1px solid var(--b)}summary{padding:10px 0;cursor:pointer;overflow-wrap:anywhere}pre{margin:0 0 12px;padding:12px;background:var(--c);border:1px solid var(--b);border-radius:8px;overflow-x:auto;font:13px/1.5 ui-monospace,Consolas,monospace;tab-size:4}
+.i{display:flex;flex-wrap:wrap;gap:12px}.i figure{margin:0;width:120px;font-size:12px;overflow-wrap:anywhere;color:var(--s)}.i img{display:block;width:96px;height:96px;object-fit:contain;image-rendering:pixelated;background:var(--c);border:1px solid var(--b)}
+textarea{width:100%;min-height:110px;padding:10px;border:1px solid var(--b);border-radius:8px;background:var(--c);color:var(--t);font:inherit}label{display:block;margin:0 0 12px}input[type=checkbox]{width:20px;height:20px;vertical-align:-4px;margin-right:8px}
+button,.bt{display:inline-block;min-height:46px;padding:9px 20px;border-radius:10px;border:1px solid var(--b);background:transparent;color:var(--t);font:600 16px/1.6 system-ui,sans-serif;cursor:pointer;margin:0 8px 8px 0;text-decoration:none}.p{background:var(--a);border-color:var(--a);color:var(--at)}:focus-visible{outline:3px solid var(--a);outline-offset:2px}.e{padding:10px 12px;border:1px solid #b3261e;border-radius:8px}
+</style><main>${corpo(T[l])}</main></html>`);
+}
+
+const id = (e) => path.basename(e.dir), NA_FILA = ['waiting', 'approved'];
+const linha = (t, e) => `<a class="l" href="/review/${E(id(e))}"><b>${E(e.mod)}</b> v${e.version} ${t.por} ${E(e.author)}<br><span class="s">${E(t.est[e.status] ?? e.status)}${e.decided_by ? `, ${E(e.decided_by)}` : ''} · ${E(e.sent_at.slice(0, 10))}</span></a>`;
+const bloco = (nome, conteudo, extra = '', aberto = false) => `<details${aberto ? ' open' : ''}><summary>${E(nome)}${extra}</summary><pre>${E(conteudo.length > 200_000 ? `${conteudo.slice(0, 200_000)}\n[...]` : conteudo)}</pre></details>`;
+
+function detalhe(req, res, e, erro = '', status = 200) {
+  const antes = envios().filter((x) => x.project === e.project && x.version === e.version - 1)[0];
+  const le = (d, n) => fs.readFileSync(path.join(d, n), 'utf8'), nomes = listar(e.dir).filter((n) => n !== 'submission.json');
+  const mudou = (n) => { try { return antes ? le(antes.dir, n) !== le(e.dir, n) : false; } catch { return true; } };
+  const rs = nomes.filter((n) => n.endsWith('.rs')), java = nomes.filter((n) => n.startsWith('original/')), png = nomes.filter((n) => /\.png$/i.test(n));
+  const resto = nomes.filter((n) => !rs.includes(n) && !java.includes(n) && !n.startsWith('docs/') && /\.(?:md|toml|json|mcmeta)$/.test(n) && !/\/lang\/(?!en_us)/.test(n));
+  const r = e.review ?? {}, url = e.test && `${req.protocol}://${req.get('host')}/test/${e.test}`;
+  pagina(req, res, (t) => `<p><a href="/review">${t.volta}</a></p><h1>${E(e.mod)} v${e.version}</h1><p class="s">${t.por} ${E(e.author)} · ${E(t.est[e.status] ?? e.status)}${e.decided_by ? `, ${E(e.decided_by)}` : ''}</p>${erro ? `<p class="e">${E(t[erro])}</p>` : ''}
+${e.comment ? `<p class="x">${E(e.comment)}</p>` : ''}${e.notes ? `<h2>${t.notas}</h2><p class="x">${E(e.notes)}</p>` : ''}
+<h2>${t.teste}</h2>${url ? `<p class="x"><a href="${E(url)}">${E(url)}</a></p><p class="s">${t.como}</p>` : `<p>${t.semteste}</p>`}
+${r.verdict ? `<h2>${t.ia}</h2>${[r.for_author, r.safety, r.fidelity, ...(r.bugs ?? []), ...(r.game_tests ?? [])].filter(Boolean).map((x) => `<p class="x">${E(x)}</p>`).join('')}` : ''}
+<h2>${t.codigo}</h2>${rs.map((n) => bloco(n, le(e.dir, n), mudou(n) ? ` <span class="s">(${t.novo})</span>` : '', n === 'src/lib.rs')).join('')}
+${java.length ? `<h2>${t.orig}</h2>${java.map((n) => bloco(n.slice(9), le(e.dir, n))).join('')}` : ''}
+<h2>${t.resto}</h2>${resto.map((n) => bloco(n, le(e.dir, n), mudou(n) ? ` <span class="s">(${t.novo})</span>` : '')).join('')}
+${png.length ? `<h2>${t.imgs}</h2><div class="i">${png.slice(0, 80).map((n) => { const b = imagem(e.dir, n); return `<figure>${b && b.length < 200_000 ? `<img alt="" src="data:image/png;base64,${b}">` : ''}${E(path.basename(n))}</figure>`; }).join('')}</div>` : ''}
+${NA_FILA.includes(e.status) ? `<h2>${t.dec}</h2><form method="post" action="/review/${E(id(e))}"><label><input type="checkbox" name="tested" value="1">${t.testei}</label><label>${t.com}<textarea name="comment" maxlength="3000"></textarea></label><button class="p" name="do" value="approve">${t.ap}</button><button name="do" value="back">${t.dev}</button></form>` : ''}`, status);
+}
+
+export function montaRevisao(app, base) {
+  const formulario = (req, _, next) => { let s = ''; req.setEncoding('utf8'); req.on('data', (d) => { if (s.length < 40_000) s += d; }); req.on('end', () => { req.body = Object.fromEntries(new URLSearchParams(s)); next(); }); };
+  app.use('/review', (req, res, next) => {
+    req.revisor = quem(req);
+    if (req.revisor) return next();
+    return pagina(req, res, (t) => `<h1>${t.t}</h1><p>${t.so}</p><form method="post" action="/login/review"><button class="p">${t.entra}</button></form>`, req.method === 'GET' ? 200 : 403);
+  });
+  app.get('/review', (req, res) => {
+    const todos = envios().filter((e) => e.status !== 'replaced').reverse(), fila = todos.filter((e) => NA_FILA.includes(e.status)), resto = todos.filter((e) => !fila.includes(e)).slice(0, 100);
+    pagina(req, res, (t) => `<h1>${t.t}</h1><p class="s">${E(req.revisor)}</p><h2>${t.fila}</h2>${fila.reverse().map((e) => linha(t, e)).join('') || `<p class="s">${t.nada}</p>`}<h2>${t.feitos}</h2>${resto.map((e) => linha(t, e)).join('') || `<p class="s">${t.nada}</p>`}`);
+  });
+  const acha = (req) => envios().find((e) => id(e) === req.params.id);
+  app.get('/review/:id', (req, res, next) => { const e = acha(req); return e ? detalhe(req, res, e) : next(); });
+  app.post('/review/:id', formulario, (req, res, next) => {
+    // O navegador diz de que site veio o pedido; outro site nao decide por ninguem.
+    if (req.get('origin') !== base.origin) return res.status(403).end();
+    const e = acha(req); if (!e) return next();
+    const { do: faz, tested, comment = '' } = req.body, aprova = faz === 'approve';
+    if (!NA_FILA.includes(e.status)) return detalhe(req, res, e, 'velho', 409);
+    if (!aprova && faz !== 'back') return res.status(400).end();
+    if (aprova && tested !== '1') return detalhe(req, res, e, 'falta', 400);
+    if (!aprova && !comment.trim()) return detalhe(req, res, e, 'faltac', 400);
+    const { dir, ...ficha } = e;
+    gravaFicha(dir, { ...ficha, status: aprova ? 'accepted' : 'held', decided_by: req.revisor, decided_at: new Date().toISOString(), comment: comment.trim() });
+    console.log(new Date().toISOString(), 'revisao', id(e), aprova ? 'aprovado' : 'devolvido', 'por', req.revisor);
+    return res.redirect(303, '/review');
+  });
+}
