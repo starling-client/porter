@@ -1,4 +1,5 @@
 // Compila um projeto e roda os testes das contas.
+import { tiraDoJogo } from './cerca.mjs';
 import { acerta, paraEstavel } from './smod.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -166,10 +167,10 @@ export function compilar(raiz, comTestes = true, comPacote = false) {
   const vez = (filas.get(raiz) ?? Promise.resolve()).then(async () => {
     await vaga();
     try {
-      const inicio = Date.now();
+      const inicio = Date.now(), movidos = tiraDoJogo(raiz);
       const [c, t] = await Promise.all([confere(raiz), comTestes ? testes(raiz) : []]);
       const smod = comPacote && c.codigo === 0 ? await tentaEmpacotar(raiz) : null;
-      return { smod, passou: c.codigo === 0, estourou: c.estourou, texto: limpa(c.saida, raiz), testes: t, segundos: (Date.now() - inicio) / 1000 };
+      return { smod, movidos, passou: c.codigo === 0, estourou: c.estourou, texto: limpa(c.saida, raiz), testes: t, segundos: (Date.now() - inicio) / 1000 };
     } finally { solta(); }
   });
   const fim = vez.catch(() => {}).then(() => { if (filas.get(raiz) === fim) filas.delete(raiz); });

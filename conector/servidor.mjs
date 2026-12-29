@@ -1,5 +1,6 @@
 // Conector MCP do porter. So escuta neste computador; um tunel pode levar ate ele, e ai
 // PORTER_SEGREDO vira parte do endereco (/<segredo>/mcp). Textos para a IA ficam em ingles.
+import { tiraDoJogo } from './cerca.mjs';
 import { hostHeaderValidation } from '@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -76,6 +77,7 @@ function servidor(pessoa, uso, endereco) {
     code ??= outro ? projeto.copiar(outro) : await projeto.criar(mod);
     const raiz = projeto.pasta(code), nome = username(pessoa);
     marcaDono(raiz, pessoa);
+    if (!compilando(raiz)) tiraDoJogo(raiz);
     // A primeira compilacao e a lenta: adianta enquanto a IA le.
     if (!cheio()) compilar(raiz, false).catch(console.error);
     const mostra = projeto.listar(raiz).filter((n) => ['PROGRESS.md', 'PORTING.md'].includes(n) || /^(docs|src|original)\//.test(n));
@@ -135,6 +137,7 @@ function servidor(pessoa, uso, endereco) {
     if (trabalhos.get(raiz) === obra) trabalhos.delete(raiz);
     if (!r.passou) console.log(`--- erro completo de ${code}\n${r.texto}\n---`);
     const linhas = [r.passou ? 'COMPILED.' : r.estourou ? 'TIMED OUT.' : `DID NOT COMPILE.\n${r.texto}`];
+    if (r.movidos) linhas.push(`\nFILES MOVED before compiling:\n${r.movidos}`);
     for (const t of r.testes) linhas.push(t.pulado ? `Test ${t.nome}: not run (uses the game API).` : t.passou ? `Test ${t.nome}: passed.` : `Test ${t.nome}: FAILED. ${t.erro}`);
     linhas.push(`(${r.segundos.toFixed(1)} s)`);
     if (r.smod) linhas.push(`\nTest file: ${endereco}/test/${r.smod}\nWhen the port is finished, give the user this link so they can try it in Starling on Android. Tell them it was not reviewed yet, and how to install it:\n${INSTALA}\nAfter a fix, compile again: the link stays the same, and they import it again. If they say something is wrong in the game, fix it, compile, and submit again.`);

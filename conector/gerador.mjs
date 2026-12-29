@@ -1,5 +1,6 @@
 // Faz um projeto a partir de um mod do Modrinth: confere a licenca, usa o Hopper (MIT) para o
 // esqueleto e o Vineflower para trazer o codigo original. O que vem do mod e so lido, nunca executado.
+import { tiraDoJogo } from './cerca.mjs';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -12,7 +13,7 @@ const RAIZ = path.join(import.meta.dirname, '..');
 export const HOPPER = process.env.PORTER_HOPPER ?? (LINUX ? path.join(OPT, 'hopper/hopper') : path.join(RAIZ, 'hopper/cli/hopper/hopper.exe'));
 const VINEFLOWER = process.env.PORTER_VINEFLOWER ?? (LINUX ? path.join(OPT, 'vineflower/vineflower.jar') : path.join(RAIZ, 'dl/vineflower/vineflower.jar'));
 // Aumentar quando o projeto inicial mudar: os guardados da versao antiga deixam de ser usados.
-const VERSAO = 'g2';
+const VERSAO = 'g3';
 const JOGO = '26.3', MAX_JAR = 20e6, MAX_JAVA = 400_000;
 // Bibliotecas que o mod traz copiadas dentro do proprio pacote (no JEI sao 2 de cada 3 classes): nao sao codigo dele.
 const EMBUTIDA = '(modshade|shaded|relocated|repackaged)';
@@ -129,6 +130,7 @@ async function monta(p, v, alvo) {
     const nomesDe = ['assets', 'data'].map((x) => path.join(proj, x)).filter((x) => fs.existsSync(x)).flatMap((x) => fs.readdirSync(x));
     const outrosNomes = [...new Set(nomesDe)].filter((n) => ![meu, 'minecraft', 'c', 'neoforge'].includes(n) && /^[a-z0-9_.-]+$/.test(n)).sort();
     if (outrosNomes.length && !/^namespaces/m.test(toml)) fs.writeFileSync(path.join(proj, 'sunrise-mod.toml'), toml.replace(/^capabilities = .*$/m, (l) => `${l}\nnamespaces = ${JSON.stringify(outrosNomes)}`));
+    tiraDoJogo(proj);
     await completa(proj, p, v, h.s, [...new Set(dentro.map((n) => n.split('/').at(-1)))], fora);
     fs.mkdirSync(path.dirname(alvo), { recursive: true });
     // Copia e renomeia: quem olhar no meio nunca ve um projeto pela metade.
