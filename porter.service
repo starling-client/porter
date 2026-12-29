@@ -5,7 +5,7 @@ After=network-online.target
 User=porter
 WorkingDirectory=/opt/porter/conector
 Environment=PATH=/opt/porter/node/bin:/usr/bin:/bin
-Environment=PORTER_DADOS=/var/lib/porter/dados PORTER_SDK=/var/lib/porter/sdk TMPDIR=/var/lib/porter/tmp PORTER_DISCO_MAX=40000000000
+Environment=PORTER_DADOS=/var/lib/porter/dados PORTER_SDK=/var/lib/porter/sdk TMPDIR=/var/lib/porter/tmp PORTER_DISCO_LIVRE=8000000000
 # Only root can read this file; systemd hands it to the service.
 EnvironmentFile=/etc/porter.env
 ExecStart=/opt/porter/node/bin/node servidor.mjs

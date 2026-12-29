@@ -48,8 +48,8 @@ export function arruma(ocupado = () => false) {
 export async function criar(pedido) {
   const disco = fs.statfsSync(DADOS);
   // No WSL o disco e virtual e diz ter 1 TB; la conta o que ja foi usado, que e o que ocupa o PC.
-  const usado = (disco.blocks - disco.bfree) * disco.bsize, teto = Number(process.env.PORTER_DISCO_MAX ?? Infinity);
-  if (disco.bavail * disco.bsize < 3e9 || usado > teto) { console.log('DISCO CHEIO'); throw new Recusa('The server has no room for new projects right now. Projects already started still work. Try again later.'); }
+  const usado = (disco.blocks - disco.bfree) * disco.bsize, teto = Number(process.env.PORTER_DISCO_MAX ?? Infinity), folga = Number(process.env.PORTER_DISCO_LIVRE ?? 3e9);
+  if (disco.bavail * disco.bsize < folga || usado > teto) { console.log('DISCO CHEIO'); throw new Recusa('The server has no room for new projects right now. Projects already started still work. Try again later.'); }
   const feito = mods().find((m) => m === pedido.trim().replace(/^.*modrinth\.com\/(?:mod|project)\//i, '').replace(/[/?#].*$/, '').toLowerCase().replace(/\s+/g, '-'));
   const { slug: mod, alvo } = feito ? { slug: feito, alvo: path.join(MODELOS, feito) } : await (await import('./gerador.mjs')).gera(pedido);
   // O codigo e a unica chave do projeto, por isso nao pode ser facil de adivinhar.
