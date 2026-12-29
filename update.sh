@@ -3,11 +3,11 @@
 # It only replaces the web service's own code. This script, the sandbox and the system never change by themselves.
 #   porter-update --first   used by install.sh: only downloads, does not touch the service
 set -euo pipefail
-R=${PORTER_REPO:-starling-client/porter}; O=/opt/porter; V=/var/lib/porter; VS=$O/versions; ST=/var/lib/porter-update
+R=${PORTER_REPO:-starling-client/porter}; BR=${PORTER_BRANCH:-main}; O=/opt/porter; V=/var/lib/porter; VS=$O/versions; ST=/var/lib/porter-update
 export HOME=/root PATH=$O/node/bin:/usr/sbin:/usr/bin:/sbin:/bin
 mkdir -p $VS $ST; exec 9>$ST/lock; flock -n 9 || exit 0
 say() { echo "porter-update: $*"; }
-NEW=$(timeout 60 git ls-remote "https://github.com/$R" refs/heads/main | cut -f1)
+NEW=$(timeout 60 git ls-remote "https://github.com/$R" "refs/heads/$BR" | cut -f1)
 [[ $NEW =~ ^[0-9a-f]{40}$ ]] || { say "GitHub did not answer"; exit 0; }
 OLD=$(basename "$(readlink $O/conector || true)")
 [ "$NEW" != "$OLD" ] || exit 0
