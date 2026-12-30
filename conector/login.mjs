@@ -44,12 +44,32 @@ export function conexoes() {
 }
 
 // So devolve o acesso para aplicativos conhecidos. Sem isso, um site qualquer poderia pedir o acesso da pessoa.
-const SITES = ['claude.ai', 'claude.com', ...(process.env.PORTER_APPS ?? '').split(',').filter(Boolean)];
+// Cada endereco e exato: nenhum site inteiro e aceito.
+const EXATOS = new Set([
+  'https://claude.ai/api/mcp/auth_callback', 'https://claude.com/api/mcp/auth_callback',
+  'https://chatgpt.com/connector_platform_oauth_redirect',
+  'https://agent.meta.ai/api/hatch/oauth/callback', 'https://muse.ai/api/hatch/oauth/callback', // Muse: o primeiro repassa para o segundo
+  'https://www.cursor.com/agents/mcp/oauth/callback', 'cursor://anysphere.cursor-mcp/oauth/callback',
+  'https://vscode.dev/redirect', 'https://insiders.vscode.dev/redirect',
+  'https://antigravity.google/oauth-callback', 'https://antigravity.google.com/oauth/callback',
+]);
+// Estes trazem no fim o numero do conector da pessoa. O Gemini manda os seis dele no mesmo registro.
+const COM_NUMERO = [
+  /^https:\/\/chatgpt\.com\/connector\/oauth\/[A-Za-z0-9_-]{1,128}$/,
+  /^https:\/\/oauth-redirect(?:-sandbox|-test)?\.googleusercontent\.com\/[ra]\/user_bound_custom-mcp-[0-9a-f]{24}$/,
+];
 export function destinoPermitido(uri) {
+  if (EXATOS.has(uri) || COM_NUMERO.some((r) => r.test(uri))) return true;
+  // O computador da propria pessoa, em qualquer porta.
   let u; try { u = new URL(uri); } catch { return false; }
-  if (u.username || u.password) return false;
-  return (u.protocol === 'https:' && !u.port && SITES.includes(u.hostname)) || (u.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname));
+  return u.protocol === 'http:' && !u.username && !u.password && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
 }
+
+/** O endereco para o registro do servidor: sem senha, sem parametros (podem trazer segredo) e curto. */
+function destinoLimpo(uri) {
+  try { const u = new URL(uri); return JSON.stringify(`${u.protocol}//${u.host}${u.pathname}`.slice(0, 200)); } catch { return '(invalido)'; }
+}
+const anota = (onde, uris, resultado) => console.log(new Date().toISOString(), onde, 'redirect_uri:', uris.slice(0, 6).map(destinoLimpo).join(' '), resultado);
 
 const SERVICOS = {
   google: {
@@ -108,13 +128,16 @@ export function montaLogin(app, base) {
     clientsStore: {
       getClient: (id) => (Object.hasOwn(dados().clients, id) ? dados().clients[id] : undefined),
       registerClient(c) {
-        if (!c.redirect_uris.length || !c.redirect_uris.every(destinoPermitido)) throw new InvalidClientMetadataError('This app is not supported yet.');
+        const aceito = c.redirect_uris.length > 0 && c.redirect_uris.every(destinoPermitido);
+        anota('/register', c.redirect_uris, aceito ? 'aceito' : 'RECUSADO');
+        if (!aceito) throw new InvalidClientMetadataError('This app is not supported yet.');
         if (Object.keys(dados().clients).length > 20_000) throw new InvalidClientMetadataError('Too many registrations. Try again tomorrow.');
         dados().clients[c.client_id] = c; grava(); return c;
       },
     },
     async authorize(client, a, res) {
       if (a.resource && a.resource.href.replace(/\/$/, '') !== recurso.href) throw new InvalidRequestError('Unknown resource');
+      if (!destinoPermitido(a.redirectUri)) throw new InvalidRequestError('This app is not supported yet.');
       limpa();
       if (pedidos.size > 5000) throw new InvalidRequestError('Too many sign-ins at once');
       const id = novo(), navegador = cookie(res.req) ?? novo();
@@ -153,6 +176,7 @@ export function montaLogin(app, base) {
   };
 
   app.set('trust proxy', 'loopback');
+  app.use('/authorize', (req, _, next) => { if (typeof req.query.redirect_uri === 'string') anota('/authorize', [req.query.redirect_uri], destinoPermitido(req.query.redirect_uri) ? 'conhecido' : 'DESCONHECIDO'); next(); });
   app.use(mcpAuthRouter({ provider, issuerUrl: base, baseUrl: base, resourceServerUrl: recurso, resourceName: 'Starling',
     // Estes pedidos vem dos servidores do Claude, os mesmos para todo mundo: o limite padrao, por endereco, travaria a comunidade.
     authorizationOptions: { rateLimit: { windowMs: 900_000, max: 1000 } }, clientRegistrationOptions: { rateLimit: { windowMs: 3_600_000, max: 3000 } }, tokenOptions: { rateLimit: { windowMs: 900_000, max: 5000 } } }));
