@@ -28,7 +28,7 @@ function limpo(r) {
 
 export function montaParecer(app, base) {
   app.use('/review-agent', express.raw({ type: () => true, limit: '200kb', inflate: false }), (req, res, next) => { res.set('cache-control', 'no-store'); return confere(req, base) ? next() : res.status(401).end(); });
-  app.get('/review-agent', (_, res) => res.json(envios().filter((e) => e.status !== 'replaced').map((e) => ({ id: id(e), mod: e.mod, version: e.version, author: e.author, notes: e.notes, status: e.status, sent_at: e.sent_at, sha256: e.sha256, based_on: e.based_on, reviewed: e.review?.verdict ?? null }))));
+  app.get('/review-agent', (_, res) => res.json(envios().filter((e) => e.status !== 'replaced').map((e) => ({ id: id(e), mod: e.mod, version: e.version, author: e.author, notes: e.notes, ais: e.ais ?? [], status: e.status, sent_at: e.sent_at, sha256: e.sha256, based_on: e.based_on, reviewed: e.review?.verdict ?? null }))));
   app.get('/review-agent/:id', (req, res, next) => {
     const e = envios().find((x) => id(x) === req.params.id); if (!e) return next();
     return res.json(Object.fromEntries(listar(e.dir).filter((n) => n !== 'submission.json').map((n) => [n, fs.readFileSync(path.join(e.dir, n)).toString('base64')])));

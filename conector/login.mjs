@@ -65,6 +65,15 @@ export function destinoPermitido(uri) {
   return u.protocol === 'http:' && !u.username && !u.password && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
 }
 
+const APPS = [['Claude', /^https:\/\/claude\.(?:ai|com)\//], ['ChatGPT', /^https:\/\/chatgpt\.com\//], ['Muse', /^https:\/\/(?:agent\.meta|muse)\.ai\//], ['Cursor', /^(?:cursor:|https:\/\/www\.cursor\.com\/)/],
+  ['VS Code', /^https:\/\/(?:insiders\.)?vscode\.dev\//], ['Antigravity', /^https:\/\/antigravity\.google/], ['Gemini', /^https:\/\/oauth-redirect[a-z-]*\.googleusercontent\.com\//]];
+/** O aplicativo da pessoa: { nome, certo }. O endereco de volta prova qual e; no computador dela so ha o nome que o proprio aplicativo deu. */
+export function aplicativo(client) {
+  const uris = client?.redirect_uris ?? [], achado = APPS.find(([, r]) => uris.some((u) => r.test(u)));
+  // Certo so se todos os enderecos sao dele: senao bastaria juntar o do Claude a um do proprio computador.
+  return achado ? { nome: achado[0], certo: uris.every((u) => achado[1].test(u)) } : { nome: String(client?.client_name ?? '').replace(/[^\x20-\x7e]/g, '').trim().slice(0, 40), certo: false };
+}
+
 /** O endereco para o registro do servidor: sem senha, sem parametros (podem trazer segredo) e curto. */
 function destinoLimpo(uri) {
   try { const u = new URL(uri); return JSON.stringify(`${u.protocol}//${u.host}${u.pathname}`.slice(0, 200)); } catch { return '(invalido)'; }
@@ -167,7 +176,7 @@ export function montaLogin(app, base) {
     async verifyAccessToken(token) {
       const t = dados().tokens[resumo(token)];
       if (!t || t.tipo !== 'acesso' || t.ate < Date.now()) throw new InvalidTokenError('Sign in again');
-      return { token, clientId: t.client, scopes: [], expiresAt: Math.floor(t.ate / 1000), extra: { pessoa: t.pessoa, uso: t.uso, prova: ehProva(t.client) } };
+      return { token, clientId: t.client, scopes: [], expiresAt: Math.floor(t.ate / 1000), extra: { pessoa: t.pessoa, uso: t.uso, prova: ehProva(t.client), app: aplicativo(dados().clients[t.client]) } };
     },
     async revokeToken(client, { token }) {
       const k = resumo(token), t = dados().tokens[k];

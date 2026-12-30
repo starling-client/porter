@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { compilar, separa } from './compila.mjs';
 import { igual, username, trocaUsername, valida } from './pessoas.mjs';
-import { DADOS, Recusa, base, ler, listar, modelo as inicial, pasta } from './projeto.mjs';
+import { DADOS, DO_PORTER, Recusa, base, ias, ler, listar, modelo as inicial, pasta } from './projeto.mjs';
 
 export const BIBLIOTECA = process.env.PORTER_BIBLIOTECA ?? path.join(DADOS, 'library');
 const FICHA = 'submission.json';
@@ -37,7 +37,7 @@ function problemas(raiz) {
   const modelo = inicial(raiz), ruins = [];
   if (!modelo) return ['The starter project of this port was not found on the server.'];
   if (listar(modelo).filter((n) => n.endsWith('.rs')).every((n) => listar(raiz).includes(n) && ler(raiz, n) === ler(modelo, n))) return ['The port is still the empty starter project.'];
-  const de = base(raiz) && path.join(BIBLIOTECA, base(raiz)), conta = (d) => listar(d).filter((n) => !['PROGRESS.md', 'submission.json', 'sunrise-mod.toml'].includes(n));
+  const de = base(raiz) && path.join(BIBLIOTECA, base(raiz)), conta = (d) => listar(d).filter((n) => !['PROGRESS.md', 'submission.json', 'sunrise-mod.toml', DO_PORTER, 'docs/FILES.md'].includes(n));
   if (de && fs.existsSync(de) && conta(raiz).length === conta(de).length && conta(raiz).every((n) => fs.existsSync(path.join(de, n)) && fs.readFileSync(path.join(raiz, n)).equals(fs.readFileSync(path.join(de, n))))) return ['Nothing changed from the port it continues. Do what was missing first. If nothing is missing, tell the user the existing port is already complete.'];
   for (const nome of listar(modelo).filter((n) => n.endsWith('.rs'))) {
     const linhas = (t) => t.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -89,7 +89,7 @@ export async function enviar({ code, notes }) {
   const dir = path.join(BIBLIOTECA, `${code}-v${versao}`);
   // A copia nao muda mais, mesmo que a pessoa continue mexendo no projeto.
   for (const n of arquivos) { fs.mkdirSync(path.dirname(path.join(dir, n)), { recursive: true }); fs.copyFileSync(path.join(raiz, n), path.join(dir, n)); }
-  gravaAutor(dir, { project: code, mod, version: versao, owner: quem, author: autor, notes: notes ?? '', ...(base(raiz) && { based_on: base(raiz) }), sent_at: new Date().toISOString(), sha256: sha, test: r.smod ? separa(r.smod) : null, status: 'waiting' }, autor);
+  gravaAutor(dir, { project: code, mod, version: versao, owner: quem, author: autor, notes: notes ?? '', ais: ias(raiz), ...(base(raiz) && { based_on: base(raiz) }), sent_at: new Date().toISOString(), sha256: sha, test: r.smod ? separa(r.smod) : null, status: 'waiting' }, autor);
   for (const { dir: velho, ...ficha } of meus) if (['waiting', 'approved', 'held'].includes(ficha.status)) gravaFicha(velho, { ...ficha, status: 'replaced' });
   return `Submitted as version ${versao}, ${diz(envios().find((e) => e.dir === dir))}. The Starling team will review the code and test it in the game before it can reach the store. ${autor === 'Anonymous' ? 'The user can pick a username for the credit with set_credit, now or later.' : 'The user can change the credit later with set_credit.'}`;
 }

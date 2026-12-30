@@ -1,19 +1,20 @@
 // Faz um projeto a partir de um mod do Modrinth: confere a licenca, usa o Hopper (MIT) para o
 // esqueleto e o Vineflower para trazer o codigo original. O que vem do mod e so lido, nunca executado.
 import { tiraDoJogo } from './cerca.mjs';
+import { bichos } from './mobs.mjs';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { LINUX, OPT, caixa } from './caixa.mjs';
-import { DADOS, DEMOROU, Recusa, emTempo } from './projeto.mjs';
+import { DADOS, DEMOROU, Recusa, emTempo, poeArquivos } from './projeto.mjs';
 
 const RAIZ = path.join(import.meta.dirname, '..');
 export const HOPPER = process.env.PORTER_HOPPER ?? (LINUX ? path.join(OPT, 'hopper/hopper') : path.join(RAIZ, 'hopper/cli/hopper/hopper.exe'));
 const VINEFLOWER = process.env.PORTER_VINEFLOWER ?? (LINUX ? path.join(OPT, 'vineflower/vineflower.jar') : path.join(RAIZ, 'dl/vineflower/vineflower.jar'));
 // Aumentar quando o projeto inicial mudar: os guardados da versao antiga deixam de ser usados.
-const VERSAO = 'g3';
+const VERSAO = 'g4';
 const JOGO = '26.3', MAX_JAR = 20e6, MAX_JAVA = 800_000;
 // Bibliotecas que o mod traz copiadas dentro do proprio pacote (no JEI sao 2 de cada 3 classes): nao sao codigo dele.
 const EMBUTIDA = '(modshade|shaded|relocated|repackaged)';
@@ -55,10 +56,11 @@ export async function acha(pedido) {
 
 async function versao(slug) {
   const todas = (await modrinth(`project/${slug}/version?include_changelog=false`)).filter((v) => v.loaders.some((l) => ['fabric', 'neoforge'].includes(l)));
-  const nota = (v) => (v.game_versions.includes(JOGO) ? 4 : 0) + (v.loaders.includes('fabric') ? 1 : 0);
-  // Antes da 26.1 o jogo tinha os nomes embaralhados: o codigo do mod sai ilegivel.
-  const v = todas.filter((x) => x.game_versions.some((g) => /^(2[6-9]|[3-9]\d)\./.test(g))).sort((a, b) => nota(b) - nota(a) || b.date_published.localeCompare(a.date_published))[0];
-  if (!v) throw new Recusa('This mod has no Fabric or NeoForge file for Minecraft 26.1 or newer, and older ones cannot be read yet.');
+  const nota = (v) => (v.game_versions.includes(JOGO) ? 4 : v.game_versions.some((g) => g.startsWith('2')) ? 2 : 0) + (v.loaders.includes('fabric') ? 1 : 0);
+  // Antes da 26.1 o jogo tinha os nomes embaralhados e o codigo de um mod Fabric sai ilegivel. O NeoForge ja usava os nomes de verdade.
+  const serve = (x) => x.game_versions.some((g) => /^(2[6-9]|[3-9]\d)\./.test(g)) || (x.loaders.includes('neoforge') && x.game_versions.some((g) => /^1\.21(\.\d+)?$/.test(g)));
+  const v = todas.filter(serve).sort((a, b) => nota(b) - nota(a) || b.date_published.localeCompare(a.date_published))[0];
+  if (!v) throw new Recusa('This mod has no Fabric file for Minecraft 26.1 or newer and no NeoForge file for 1.21 or newer, and other ones cannot be read yet.');
   return v;
 }
 
@@ -100,9 +102,13 @@ async function monta(p, v, alvo) {
       const b = Buffer.from(await r.arrayBuffer());
       if (createHash('sha512').update(b).digest('hex') !== f.hashes.sha512) throw new Recusa('The downloaded mod does not match Modrinth. Try again.');
       fs.writeFileSync(path.join(tmp, 'mod.jar'), b);
-      return roda('java', ['-Xmx512m', '-jar', VINEFLOWER, '--log-level=error', '--thread-count=4', `--excluded-classes=.*/${EMBUTIDA}/.*`, path.join(tmp, 'mod.jar'), path.join(tmp, 'java')], tmp, 60_000, { pasta: tmp });
     };
-    const [d, h] = await Promise.all([baixa(), roda(HOPPER, ['port', p.slug, '--target', 'sunrise', '--game', jogo, '--out', path.join(tmp, 'projeto')], path.dirname(HOPPER), 60_000, { pasta: tmp, rede: true })]);
+    const le = () => roda('java', ['-Xmx512m', '-jar', VINEFLOWER, '--log-level=error', '--thread-count=4', `--excluded-classes=.*/${EMBUTIDA}/.*`, path.join(tmp, 'mod.jar'), path.join(tmp, 'java')], tmp, 60_000, { pasta: tmp });
+    // Pelo nome o Hopper escolhe o arquivo Fabric, ilegivel antes da 26.1: num mod mais velho ele recebe o arquivo NeoForge que escolhemos.
+    const velho = !v.game_versions.some((g) => g.startsWith('2')), jar = path.join(tmp, 'mod.jar');
+    const esqueleto = (alvo) => roda(HOPPER, ['port', alvo, '--target', 'sunrise', ...(velho ? [] : ['--game', jogo]), '--out', path.join(tmp, 'projeto')], path.dirname(HOPPER), 60_000, { pasta: tmp, rede: true });
+    const traz = baixa();
+    const [d, h] = await Promise.all([traz.then(() => le()), velho ? traz.then(() => esqueleto(jar)) : esqueleto(p.slug)]);
     const proj = path.join(tmp, 'projeto');
     if (h.codigo || !fs.existsSync(path.join(proj, 'sunrise-mod.toml'))) {
       console.log(`hopper recusou ${p.slug}: ${h.s.slice(0, 600)}`);
@@ -130,8 +136,10 @@ async function monta(p, v, alvo) {
     const nomesDe = ['assets', 'data'].map((x) => path.join(proj, x)).filter((x) => fs.existsSync(x)).flatMap((x) => fs.readdirSync(x));
     const outrosNomes = [...new Set(nomesDe)].filter((n) => ![meu, 'minecraft', 'c', 'neoforge'].includes(n) && /^[a-z0-9_.-]+$/.test(n)).sort();
     if (outrosNomes.length && !/^namespaces/m.test(toml)) fs.writeFileSync(path.join(proj, 'sunrise-mod.toml'), toml.replace(/^capabilities = .*$/m, (l) => `${l}\nnamespaces = ${JSON.stringify(outrosNomes)}`));
+    const extra = bichos(proj);
     tiraDoJogo(proj);
-    await completa(proj, p, v, h.s, [...new Set(dentro.map((n) => n.split('/').at(-1)))], fora);
+    poeArquivos(proj);
+    await completa(proj, p, v, h.s, [...new Set(dentro.map((n) => n.split('/').at(-1)))], fora, extra);
     fs.mkdirSync(path.dirname(alvo), { recursive: true });
     // Copia e renomeia: quem olhar no meio nunca ve um projeto pela metade.
     fs.cpSync(proj, `${alvo}.tmp`, { recursive: true }); fs.renameSync(`${alvo}.tmp`, alvo);
@@ -154,7 +162,7 @@ function recursos(de, para) {
   return fora;
 }
 
-async function completa(proj, p, v, relatorio, dentro, fora) {
+async function completa(proj, p, v, relatorio, dentro, fora, extra) {
   for (const n of ['AGENTS.md', 'CLAUDE.md']) fs.rmSync(path.join(proj, n), { force: true });
   const { citados } = await import('./consulta.mjs');
   const leia = texto(proj, 'README.md'), porting = texto(proj, 'PORTING.md').replace(/^# .*\n/, ''), lib = texto(proj, 'src/lib.rs');
@@ -170,9 +178,9 @@ This guide was made automatically from the mod's file (version ${v.version_numbe
 3. **Hooks.** Fill the hooks in src/lib.rs, one feature at a time. Compile after each one.
 4. **Check.** Compare with original/ again, feature by feature. Remove every TODO that is done. Write in PROGRESS.md the known differences and a table of what to test in the game and what should happen.
 
-Settings the original keeps in a config file or screen: keep them if the API has a way (look up "setting"); otherwise use the original's default values and write it down as a difference.
+Settings of the original: make them mod settings, which the game saves and shows in its menu (look up "setting"). Anything else it keeps between sessions, such as a config file or data of a world: save it with src/saved_files.rs, read docs/FILES.md.
 Mixins on the game's own functions are not available here: use hooks. If a feature has no hook, that is a known difference.
-${porting}
+${extra}${porting}
 ${corta(leia)}`);
   fs.mkdirSync(path.join(proj, 'docs'), { recursive: true });
   fs.writeFileSync(path.join(proj, 'docs/API.md'), `# API for this port

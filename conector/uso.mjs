@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { envios } from './biblioteca.mjs';
 import { conexoes } from './login.mjs';
-import { DADOS, listar } from './projeto.mjs';
+import { DADOS, DO_PORTER, listar } from './projeto.mjs';
 
 const dia = (q) => new Date(q).toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' });
 const hora = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return null; } };
@@ -21,7 +21,7 @@ export function numeros() {
     if (!nasceu || fs.existsSync(path.join(p, '.prova'))) continue;
     soma('abertos', nasceu);
     // O projeto novo ja compila sozinho: so conta quando alguem gravou codigo depois de abrir.
-    const mexeu = listar(p).filter((n) => n.endsWith('.rs')).map((n) => hora(path.join(p, n))).filter((t) => t > nasceu);
+    const mexeu = listar(p).filter((n) => n.endsWith('.rs') && n !== DO_PORTER).map((n) => hora(path.join(p, n))).filter((t) => t > nasceu);
     if (!mexeu.length) continue;
     soma('escritos', Math.min(...mexeu));
     const passou = hora(path.join(p, '.baixa'));

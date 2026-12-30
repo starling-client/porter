@@ -64,6 +64,16 @@ export async function criar(pedido) {
   return codigo;
 }
 
+const IAS = '.ias.json';
+/** Quais IAs escreveram neste projeto: [{ app, certo, model, files }]. O modelo e o que a propria IA diz. */
+export const ias = (raiz) => { try { return JSON.parse(fs.readFileSync(path.join(raiz, IAS), 'utf8')); } catch { return []; } };
+export function anotaIa(raiz, app, modelo, files) {
+  const model = String(modelo ?? '').replace(/[^\x20-\x7e]/g, '').replace(/ +/g, ' ').trim().slice(0, 60), nome = app?.nome ?? '', certo = Boolean(app?.certo);
+  const lista = ias(raiz), minha = lista.find((x) => x.app === nome && x.certo === certo && x.model === model);
+  if (minha) minha.files += files; else if (lista.length < 20) lista.push({ app: nome, certo, model, files });
+  fs.writeFileSync(path.join(raiz, IAS), JSON.stringify(lista));
+}
+
 /** Uma copia de um port enviado, para outra pessoa continuar. O projeto de quem enviou nao muda. */
 export function copiar({ dir, project, mod }) {
   temEspaco();
@@ -80,6 +90,19 @@ export const base = (raiz) => { try { return fs.readFileSync(path.join(raiz, '.b
 export function modelo(raiz) {
   const p = path.join(raiz, '.modelo'), m = fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : path.basename(raiz).slice(0, -11);
   return [path.join(MODELOS, m), path.join(DADOS, m)].find((x) => fs.existsSync(x)) ?? null;
+}
+
+// O unico codigo de um port que mexe em arquivos: e nosso, so alcanca a pasta do proprio mod e ninguem pode mudar.
+const ARQUIVOS = path.join(import.meta.dirname, 'arquivos');
+export const DO_PORTER = 'src/saved_files.rs';
+/** Poe (ou atualiza) o salvamento de arquivos no projeto. */
+export function poeArquivos(raiz) {
+  const id = fs.readFileSync(path.join(raiz, 'sunrise-mod.toml'), 'utf8').match(/^id = "([a-z][a-z0-9_-]*)"/m)?.[1];
+  if (!id) return;
+  for (const [de, para] of [['saved_files.rs', DO_PORTER], ['FILES.md', 'docs/FILES.md']]) {
+    fs.mkdirSync(path.dirname(path.join(raiz, para)), { recursive: true });
+    fs.writeFileSync(path.join(raiz, para), fs.readFileSync(path.join(ARQUIVOS, de), 'utf8').replace('@MOD_ID@', id));
+  }
 }
 
 export function listar(raiz, sub = '') {
@@ -127,8 +150,9 @@ export function salvar(raiz, arquivos) {
   for (const { path: caminho, content: conteudo } of arquivos) {
     if (!PODE_ESCREVER.test(caminho)) ruins.push(`${caminho}: only PROGRESS.md, .rs files in src/, .json and .mcmeta files in assets/ or data/ and the capabilities line of sunrise-mod.toml can be saved.`);
     if (caminho === 'sunrise-mod.toml' && semLivres(conteudo) !== semLivres(ler(raiz, caminho))) ruins.push('sunrise-mod.toml: only the capabilities and description lines can change.');
+    if (caminho === DO_PORTER) ruins.push(`${caminho}: this file is part of the porter and cannot change. docs/FILES.md says how to use it.`);
     if (Buffer.byteLength(conteudo) > MAX_ARQUIVO) ruins.push(`${caminho}: is over ${MAX_ARQUIVO / 1000} KB.`);
-    if (caminho.endsWith('.rs')) for (const [regra, nome] of PROIBIDO) if (regra.test(conteudo)) ruins.push(`${caminho}: cannot use ${nome} (not even in a comment). A mod does not need it.`);
+    if (caminho.endsWith('.rs')) for (const [regra, nome] of PROIBIDO) if (regra.test(conteudo)) ruins.push(`${caminho}: cannot use ${nome} (not even in a comment). ${nome.startsWith('std::fs') ? 'To save files, use src/saved_files.rs: read docs/FILES.md.' : 'A mod does not need it.'}`);
   }
   if (new Set([...listar(raiz), ...arquivos.map((a) => a.path)].filter((n) => n.startsWith('src/'))).size > MAX_ARQUIVOS) ruins.push(`src/ is over ${MAX_ARQUIVOS} files.`);
   if (ruins.length) throw new Recusa(`Nothing was saved.\n${ruins.join('\n')}`);
