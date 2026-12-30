@@ -14,7 +14,7 @@ export const HOPPER = process.env.PORTER_HOPPER ?? (LINUX ? path.join(OPT, 'hopp
 const VINEFLOWER = process.env.PORTER_VINEFLOWER ?? (LINUX ? path.join(OPT, 'vineflower/vineflower.jar') : path.join(RAIZ, 'dl/vineflower/vineflower.jar'));
 // Aumentar quando o projeto inicial mudar: os guardados da versao antiga deixam de ser usados.
 const VERSAO = 'g3';
-const JOGO = '26.3', MAX_JAR = 20e6, MAX_JAVA = 400_000;
+const JOGO = '26.3', MAX_JAR = 20e6, MAX_JAVA = 800_000;
 // Bibliotecas que o mod traz copiadas dentro do proprio pacote (no JEI sao 2 de cada 3 classes): nao sao codigo dele.
 const EMBUTIDA = '(modshade|shaded|relocated|repackaged)';
 const SLUG = /^[a-zA-Z0-9][a-zA-Z0-9_-]{1,63}$/;

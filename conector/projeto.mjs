@@ -10,7 +10,7 @@ const LETRAS = 'abcdefghjkmnpqrstuvwxyz23456789';
 const PODE_ESCREVER = /^(PROGRESS\.md|sunrise-mod\.toml|src\/(?:[a-z0-9_]+\/)*[a-z0-9_]+\.rs|(?:assets|data)\/(?:[a-z0-9_-]+\/)+[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.(?:json|mcmeta))$/;
 // Do sunrise-mod.toml so estas linhas mudam: licenca, autor e versao do jogo sao fixos.
 const semLivres = (t) => t.replaceAll('\r', '').split('\n').filter((l) => !/^(capabilities|description) = [^\n]*$/.test(l) && l.trim()).join('\n');
-const MAX_ARQUIVO = 200_000, MAX_ARQUIVOS = 40;
+const MAX_ARQUIVO = 200_000, MAX_ARQUIVOS = 80;
 
 export class Recusa extends Error {}
 
