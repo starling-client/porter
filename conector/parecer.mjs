@@ -1,4 +1,5 @@
-// Acesso do agente revisor: le os ports da fila e escreve um parecer. Nao aprova, nao devolve e nao publica.
+// Acesso do agente revisor: le os ports da fila, escreve um parecer e, com a ordem do Juan, passa um port para o
+// teste no jogo ou devolve. A aprovacao final e so de uma pessoa, na pagina, e nada daqui publica na loja.
 // Cada pedido vem assinado. A chave aqui e a publica: so confere a assinatura, nao serve para entrar.
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -31,6 +32,17 @@ export function montaParecer(app, base) {
   app.get('/review-agent/:id', (req, res, next) => {
     const e = envios().find((x) => id(x) === req.params.id); if (!e) return next();
     return res.json(Object.fromEntries(listar(e.dir).filter((n) => n !== 'submission.json').map((n) => [n, fs.readFileSync(path.join(e.dir, n)).toString('base64')])));
+  });
+  app.post('/review-agent/:id/decision', (req, res, next) => {
+    const e = envios().find((x) => id(x) === req.params.id); if (!e) return next();
+    let p; try { p = JSON.parse(req.body); } catch { return res.status(400).end(); }
+    const comment = typeof p?.comment === 'string' ? p.comment.trim() : '';
+    if (!['pass', 'back'].includes(p?.do) || comment.length > 3000 || (p.do === 'back' && !comment)) return res.status(400).end();
+    if (p.sha256 !== e.sha256 || !NA_FILA.includes(e.status)) return res.status(409).end();
+    const { dir, ...ficha } = e;
+    gravaFicha(dir, { ...ficha, status: p.do === 'pass' ? 'approved' : 'held', decided_by: 'Claude (Juan)', decided_at: new Date().toISOString(), comment });
+    console.log(new Date().toISOString(), 'decisao do agente', id(e), p.do);
+    return res.status(204).end();
   });
   app.post('/review-agent/:id', (req, res, next) => {
     const e = envios().find((x) => id(x) === req.params.id); if (!e) return next();

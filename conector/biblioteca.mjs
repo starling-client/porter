@@ -29,7 +29,7 @@ const diz = (ficha) => { const n = antes(ficha); return `credited to ${ficha.aut
 export function situacao(codigo) {
   const e = envios().filter((x) => x.project === codigo).at(-1);
   if (!e) return '';
-  return `${diz(e)}; ` + ({ waiting: 'waiting for review', approved: 'code review passed, waiting for the in-game test', held: `needs changes: ${e.comment || e.review?.for_author || ''}`, accepted: 'approved by a reviewer, waiting to be published in the store' }[e.status] ?? e.status);
+  return `${diz(e)}; ` + ({ waiting: 'waiting for review', approved: `code review passed, waiting for the in-game test${e.comment ? `. Small fixes the team asks for (tell the user, make them and submit again): ${e.comment}` : ''}`, held: `needs changes: ${e.comment || e.review?.for_author || ''}`, accepted: 'approved by a reviewer, waiting to be published in the store' }[e.status] ?? e.status);
 }
 
 /** Regras fixas, que nao dependem da opiniao de nenhuma IA. */
@@ -90,7 +90,7 @@ export async function enviar({ code, notes }) {
   // A copia nao muda mais, mesmo que a pessoa continue mexendo no projeto.
   for (const n of arquivos) { fs.mkdirSync(path.dirname(path.join(dir, n)), { recursive: true }); fs.copyFileSync(path.join(raiz, n), path.join(dir, n)); }
   gravaAutor(dir, { project: code, mod, version: versao, owner: quem, author: autor, notes: notes ?? '', ...(base(raiz) && { based_on: base(raiz) }), sent_at: new Date().toISOString(), sha256: sha, test: r.smod ? separa(r.smod) : null, status: 'waiting' }, autor);
-  for (const { dir: velho, ...ficha } of meus) if (['waiting', 'held'].includes(ficha.status)) gravaFicha(velho, { ...ficha, status: 'replaced' });
+  for (const { dir: velho, ...ficha } of meus) if (['waiting', 'approved', 'held'].includes(ficha.status)) gravaFicha(velho, { ...ficha, status: 'replaced' });
   return `Submitted as version ${versao}, ${diz(envios().find((e) => e.dir === dir))}. The Starling team will review the code and test it in the game before it can reach the store. ${autor === 'Anonymous' ? 'The user can pick a username for the credit with set_credit, now or later.' : 'The user can change the credit later with set_credit.'}`;
 }
 
