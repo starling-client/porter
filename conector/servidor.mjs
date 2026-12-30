@@ -13,6 +13,7 @@ import { cheio, compilando, compilar, pacote } from './compila.mjs';
 import { consulta } from './consulta.mjs';
 import { INSTALA, jaExiste, paraContinuar } from './existe.mjs';
 import { montaLogin } from './login.mjs';
+import { montaParecer } from './parecer.mjs';
 import { achaPessoa, username } from './pessoas.mjs';
 import * as projeto from './projeto.mjs';
 import { montaRevisao } from './revisao.mjs';
@@ -184,6 +185,7 @@ if (BASE || !process.env.PORTER_SEGREDO) app.use(hostHeaderValidation([BASE?.hos
 if (BASE) {
   const exige = montaLogin(app, BASE);
   montaRevisao(app, BASE);
+  montaParecer(app, BASE);
   app.use('/mcp', exige, (req, _, next) => { req.pessoa = req.auth.extra.pessoa; req.uso = req.auth.extra.uso; req.prova = req.auth.extra.prova; next(); });
   app.use('/:chave/mcp', (req, res, next) => { req.pessoa = achaPessoa(req.params.chave); req.uso = req.pessoa; return req.pessoa ? next() : res.status(404).end(); });
 } else {
