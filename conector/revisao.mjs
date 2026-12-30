@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { antes as feitoAntes, envios, gravaFicha } from './biblioteca.mjs';
 import { imagem, listar } from './projeto.mjs';
+import { blocoDeUso } from './uso.mjs';
 
 // PORTER_REVISORES=<id do Discord>:<nome>,...  Quem nao esta aqui nao entra.
 const REVISORES = new Map((process.env.PORTER_REVISORES ?? '').split(',').filter(Boolean).map((x) => { const i = x.indexOf(':'); return [x.slice(0, i), x.slice(i + 1)]; }));
@@ -76,7 +77,7 @@ export function montaRevisao(app, base) {
   });
   app.get('/review', (req, res) => {
     const todos = envios().filter((e) => e.status !== 'replaced').reverse(), fila = todos.filter((e) => NA_FILA.includes(e.status)), resto = todos.filter((e) => !fila.includes(e)).slice(0, 100);
-    pagina(req, res, (t) => `<h1>${t.t}</h1><p class="s">${E(req.revisor)}</p><h2>${t.fila}</h2>${fila.reverse().map((e) => linha(t, e)).join('') || `<p class="s">${t.nada}</p>`}<h2>${t.feitos}</h2>${resto.map((e) => linha(t, e)).join('') || `<p class="s">${t.nada}</p>`}`);
+    pagina(req, res, (t) => `<h1>${t.t}</h1><p class="s">${E(req.revisor)}</p><h2>${t.fila}</h2>${fila.reverse().map((e) => linha(t, e)).join('') || `<p class="s">${t.nada}</p>`}<h2>${t.feitos}</h2>${resto.map((e) => linha(t, e)).join('') || `<p class="s">${t.nada}</p>`}${blocoDeUso(idioma(req))}`);
   });
   const acha = (req) => envios().find((e) => id(e) === req.params.id);
   app.get('/review/:id', (req, res, next) => { const e = acha(req); return e ? detalhe(req, res, e) : next(); });

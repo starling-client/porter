@@ -59,7 +59,7 @@ const protegePara = (uso) => (nome, f) => async (a) => {
 const MAX_LER = 50_000, trabalhos = new Map();
 const bloco = (raiz, nome) => { const t = projeto.ler(raiz, nome), r = projeto.resumo(raiz, nome); return `===== ${nome} =====\n${r ? `[${r}; already in the project]` : t.trimEnd()}\n`; };
 
-function servidor(pessoa, uso, endereco) {
+function servidor(pessoa, uso, endereco, prova = false) {
   const protege = protegePara(uso);
   const s = new McpServer({ name: 'starling-porter', version: '0.2.0' }, { instructions: RULES });
   s.registerTool('open_project', {
@@ -77,6 +77,7 @@ function servidor(pessoa, uso, endereco) {
     code ??= outro ? projeto.copiar(outro) : await projeto.criar(mod);
     const raiz = projeto.pasta(code), nome = username(pessoa);
     marcaDono(raiz, pessoa);
+    if (novo && prova) fs.writeFileSync(path.join(raiz, '.prova'), '');
     if (!compilando(raiz)) tiraDoJogo(raiz);
     // A primeira compilacao e a lenta: adianta enquanto a IA le.
     if (!cheio()) compilar(raiz, false).catch(console.error);
@@ -183,7 +184,7 @@ if (BASE || !process.env.PORTER_SEGREDO) app.use(hostHeaderValidation([BASE?.hos
 if (BASE) {
   const exige = montaLogin(app, BASE);
   montaRevisao(app, BASE);
-  app.use('/mcp', exige, (req, _, next) => { req.pessoa = req.auth.extra.pessoa; req.uso = req.auth.extra.uso; next(); });
+  app.use('/mcp', exige, (req, _, next) => { req.pessoa = req.auth.extra.pessoa; req.uso = req.auth.extra.uso; req.prova = req.auth.extra.prova; next(); });
   app.use('/:chave/mcp', (req, res, next) => { req.pessoa = achaPessoa(req.params.chave); req.uso = req.pessoa; return req.pessoa ? next() : res.status(404).end(); });
 } else {
   app.use(CAMINHO, (req, res, next) => { req.pessoa = quemE(req); req.uso = req.pessoa ?? 'teste'; return req.pessoa === undefined ? res.status(404).end() : next(); });
@@ -196,7 +197,7 @@ app.post(CAMINHO, express.json({ limit: '2mb', inflate: false }), async (req, re
     console.log(new Date().toISOString(), 'conectou', curto(p.clientInfo?.name), curto(p.clientInfo?.version), '| recursos:', curto(Object.keys(p.capabilities ?? {})), '| agente:', curto(req.get('user-agent')));
   }
   const local = /^(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(req.get('host') ?? '');
-  const s = servidor(req.pessoa, req.uso, BASE?.origin ?? `${local ? 'http' : 'https'}://${req.get('host')}`), t = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  const s = servidor(req.pessoa, req.uso, BASE?.origin ?? `${local ? 'http' : 'https'}://${req.get('host')}`, req.prova), t = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   res.on('close', () => { t.close(); s.close(); });
   await s.connect(t);
   await t.handleRequest(req, res, req.body);

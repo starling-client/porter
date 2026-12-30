@@ -30,6 +30,19 @@ function grava() {
   fs.writeFileSync(`${ARQUIVO}.novo`, JSON.stringify(d)); fs.renameSync(`${ARQUIVO}.novo`, ARQUIVO);
 }
 
+// O nosso teste do servidor no ar se registra com este nome, e nao entra nos numeros de uso.
+const ehProva = (client) => dados().clients[client]?.client_name === 'prova';
+/** Quem ja conectou, uma vez cada: se tem conta e desde quando. */
+export function conexoes() {
+  const quem = new Map();
+  for (const t of Object.values(dados().tokens)) {
+    if (t.tipo !== 'renova' || ehProva(t.client)) continue;
+    const desde = t.desde ?? t.ate - RENOVA, c = quem.get(t.uso);
+    if (!c || desde < c.desde) quem.set(t.uso, { conta: Boolean(t.pessoa), desde });
+  }
+  return [...quem.values()];
+}
+
 // So devolve o acesso para aplicativos conhecidos. Sem isso, um site qualquer poderia pedir o acesso da pessoa.
 const SITES = ['claude.ai', 'claude.com', ...(process.env.PORTER_APPS ?? '').split(',').filter(Boolean)];
 export function destinoPermitido(uri) {
@@ -76,10 +89,10 @@ export function montaLogin(app, base) {
   // O pedido so vale no navegador que o abriu.
   const pega = (req, id) => { limpa(); const p = typeof id === 'string' ? pedidos.get(id) : null; return p && cookie(req) === p.navegador ? p : null; };
 
-  function emite(client, pessoa, uso) {
+  function emite(client, pessoa, uso, desde = Date.now()) {
     const acesso = novo(), renova = novo(), d = dados(), agora = Date.now();
     d.tokens[resumo(acesso)] = { tipo: 'acesso', client, pessoa, uso, ate: agora + ACESSO };
-    d.tokens[resumo(renova)] = { tipo: 'renova', client, pessoa, uso, ate: agora + RENOVA };
+    d.tokens[resumo(renova)] = { tipo: 'renova', client, pessoa, uso, desde, ate: agora + RENOVA };
     grava();
     return { access_token: acesso, token_type: 'bearer', expires_in: ACESSO / 1000, refresh_token: renova };
   }
@@ -124,13 +137,14 @@ export function montaLogin(app, base) {
       const t = dados().tokens[resumo(token)];
       if (!t || t.tipo !== 'renova' || t.client !== client.client_id || t.ate < Date.now()) throw new InvalidGrantError('Invalid refresh token');
       // A antiga ainda vale uns minutos: o aplicativo pode renovar duas vezes ao mesmo tempo.
+      t.desde ??= t.ate - RENOVA;
       t.ate = Math.min(t.ate, Date.now() + FOLGA);
-      return emite(t.client, t.pessoa, t.uso);
+      return emite(t.client, t.pessoa, t.uso, t.desde);
     },
     async verifyAccessToken(token) {
       const t = dados().tokens[resumo(token)];
       if (!t || t.tipo !== 'acesso' || t.ate < Date.now()) throw new InvalidTokenError('Sign in again');
-      return { token, clientId: t.client, scopes: [], expiresAt: Math.floor(t.ate / 1000), extra: { pessoa: t.pessoa, uso: t.uso } };
+      return { token, clientId: t.client, scopes: [], expiresAt: Math.floor(t.ate / 1000), extra: { pessoa: t.pessoa, uso: t.uso, prova: ehProva(t.client) } };
     },
     async revokeToken(client, { token }) {
       const k = resumo(token), t = dados().tokens[k];
