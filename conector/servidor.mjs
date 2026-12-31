@@ -110,7 +110,7 @@ function servidor(pessoa, uso, endereco, prova = false, ia = null) {
   }));
   s.registerTool('look_up', {
     title: 'Look up the API',
-    description: 'Finds what to use in the Starling mod API. Each query is a hook, type or call name (EntityRef, render_gui_post), a type and a word to filter its methods ("LevelRef sound"), a Java name (GameRenderer.bobHurt) or English words ("key mapping"). Returns signatures.',
+    description: 'Finds what to use in the Starling mod API. Each query is a hook, type or call name (EntityRef, render_gui_post), a type and a word to filter its methods ("LevelRef sound"), a Java name (GameRenderer.bobHurt, or the class and method a mixin targets: it says which hooks fire there) or English words ("key mapping"). Returns signatures.',
     inputSchema: { queries: z.array(z.string().min(2).max(120)).min(1).max(12) },
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, protege('look_up', ({ queries }) => queries.map(consulta).join('\n\n')));

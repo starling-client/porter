@@ -4,8 +4,10 @@
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import express from 'express';
 import { envios, gravaFicha } from './biblioteca.mjs';
+import { MAPA, releMapa } from './consulta.mjs';
 import { listar } from './projeto.mjs';
 
 const CHAVE = createPublicKey({ key: Buffer.from(process.env.PORTER_AGENTE ?? 'MCowBQYDK2VwAyEArOPtO58ekezmyWuiC5eu/vDp8fExDj5Yi66yxbpz3TE=', 'base64'), format: 'der', type: 'spki' });
@@ -26,7 +28,20 @@ function limpo(r) {
   return { verdict: r.verdict, safety: r.safety ?? '', fidelity: r.fidelity ?? '', bugs: r.bugs ?? [], game_tests: r.game_tests ?? [], for_author: r.for_author ?? '' };
 }
 
+/** So a forma que a busca le: { m: { classe: { metodo: 0 | [[arquivo, funcao, grau, alvo, [ganchos], [ganchos]]] } }, pai: { classe: classe } }. */
+function mapaBom(m) {
+  const obj = (x) => x && typeof x === 'object' && !Array.isArray(x), curto = (x) => typeof x === 'string' && x.length <= 400, nomes = (x) => Array.isArray(x) && x.length <= 100 && x.every(curto);
+  return obj(m) && obj(m.m) && obj(m.pai) && Object.values(m.pai).every(curto) && Object.values(m.m).every((c) => obj(c) && Object.values(c).every((l) => l === 0 || (Array.isArray(l) && l.every((a) => Array.isArray(a) && a.length === 6 && curto(a[0]) && curto(a[1]) && [0, 1, 2].includes(a[2]) && nomes(a[4]) && nomes(a[5])))));
+}
+
 export function montaParecer(app, base) {
+  app.post('/agent/java-map', express.raw({ type: () => true, limit: '1mb', inflate: false }), (req, res) => {
+    if (!confere(req, base)) return res.status(401).end();
+    let texto; try { texto = gunzipSync(req.body, { maxOutputLength: 12_000_000 }); if (!mapaBom(JSON.parse(texto))) return res.status(400).end(); } catch { return res.status(400).end(); }
+    fs.writeFileSync(`${MAPA}.new`, texto); fs.renameSync(`${MAPA}.new`, MAPA); releMapa();
+    console.log(new Date().toISOString(), 'mapa do Java novo', texto.length);
+    return res.status(204).end();
+  });
   app.use('/review-agent', express.raw({ type: () => true, limit: '200kb', inflate: false }), (req, res, next) => { res.set('cache-control', 'no-store'); return confere(req, base) ? next() : res.status(401).end(); });
   app.get('/review-agent', (_, res) => res.json(envios().filter((e) => e.status !== 'replaced').map((e) => ({ id: id(e), mod: e.mod, version: e.version, author: e.author, notes: e.notes, ais: e.ais ?? [], status: e.status, sent_at: e.sent_at, sha256: e.sha256, based_on: e.based_on, reviewed: e.review?.verdict ?? null }))));
   app.get('/review-agent/:id', (req, res, next) => {

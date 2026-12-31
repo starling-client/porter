@@ -4,8 +4,12 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { LINUX, OPT } from './caixa.mjs';
 import { HOPPER } from './gerador.mjs';
+import { DADOS } from './projeto.mjs';
 
 const SUPERFICIE = process.env.PORTER_SURFACE ?? (LINUX ? path.join(OPT, 'surface.json') : path.join(import.meta.dirname, '..', 'visuality/.sunrise/sdk/surface.json'));
+// Metodo do Java -> onde o jogo faz isso e que ganchos disparam ali (trava/mapa_java.py). Fica fora do repositorio, como o surface.json:
+// chega assinado por /agent/java-map (parecer.mjs). Sem ele a busca responde como antes.
+export const MAPA = process.env.PORTER_JAVA_MAP ?? path.join(DADOS, 'java_map.json');
 let pronto;
 function indice() {
   if (pronto) return pronto;
@@ -38,6 +42,45 @@ function indice() {
   return (pronto = { itens, java: java(), hooks: new Set(s.hooks.map(nome)) });
 }
 
+let mapa;
+/** Chegou um mapa novo: a proxima busca le de novo. */
+export const releMapa = () => { mapa = undefined; };
+function mapaJava() {
+  if (mapa !== undefined) return mapa;
+  try { mapa = JSON.parse(fs.readFileSync(MAPA, 'utf8')); } catch { return (mapa = null); }
+  mapa.curtos = new Map();
+  for (const c of new Set([...Object.keys(mapa.m), ...Object.keys(mapa.pai)])) { const n = c.split('/').at(-1).replaceAll('$', '.').toLowerCase(); for (const k of new Set([n, n.split('.').at(-1)])) mapa.curtos.set(k, [...(mapa.curtos.get(k) ?? []), c]); }
+  return mapa;
+}
+
+/** "LivingEntity.die", "net.minecraft.world.entity.LivingEntity#die" ou o alvo de um mixin -> as linhas da resposta. */
+function noJogo(pedido) {
+  const m = mapaJava(), p = pedido.trim().replace(/\(.*$/, '').replace(/^L(?=[\w/$]+;)/, '').replaceAll('/', '.').replaceAll('$', '.').match(/^([\w.]*?[A-Z][\w.]*?)[.#;]+([a-z_]\w*|<init>)$/);
+  if (!m || !p) return [];
+  const [, cls, met] = p, curto = cls.replace(/^(?:[a-z_][\w]*\.)+/, '').toLowerCase();
+  let classes = m.curtos.get(curto) ?? [];
+  if (/^[a-z]/.test(cls)) classes = classes.filter((c) => c.replaceAll('/', '.').replaceAll('$', '.').toLowerCase() === cls.toLowerCase());
+  const saida = [];
+  for (const c of classes.slice(0, 3)) {
+    // Um metodo herdado esta na classe de cima.
+    let de = c, passos = 0;
+    while (de && !(m.m[de] && Object.hasOwn(m.m[de], met)) && passos++ < 12) de = m.pai[de];
+    if (!de || !m.m[de]) continue;
+    const nome = (x) => x.split('/').at(-1).replaceAll('$', '.'), titulo = `Java ${nome(c)}.${met}${de === c ? '' : ` (declared in ${nome(de)})`}`;
+    const achados = m.m[de][met];
+    if (achados === 0) { saida.push(`${titulo}: the game does not have this yet.`); continue; }
+    saida.push(`${titulo}: where the game does it, best match first`);
+    for (const [arquivo, funcao, grau, , direto, perto] of achados.slice(0, 4)) {
+      saida.push(`  ${funcao} (${arquivo}) - ${['a guess', 'part of it, or it among other things', 'same job'][grau]}`);
+      if (direto.length) saida.push(`    hooks fired in it: ${direto.join(', ')}`);
+      if (perto.length) saida.push(`    hooks fired by what it calls: ${perto.join(', ')}`);
+    }
+    if (!achados.some((a) => a[4].length || a[5].length)) saida.push('  no hook was found there; that is not proof there is none: search by what the mod does');
+  }
+  if (saida.length) saida.push('  (These functions are private: use a hook, look its name up. A port cannot patch them.)');
+  return saida;
+}
+
 /** As fichas do Hopper: nome do Java -> o que usar no lugar. */
 function java() {
   const r = [], raiz = path.join(path.dirname(HOPPER), 'library');
@@ -66,7 +109,10 @@ export function consulta(pedido) {
   const alvo = q.toLowerCase(), simples = (n) => n.split('.').at(-1).replace('#', '.').toLowerCase();
   const fj = fichas.filter((f) => f.nome.toLowerCase() === alvo || simples(f.nome) === alvo.replace('#', '.')).slice(0, 5);
   for (const f of fj) saida.push(`Java ${f.nome} -> ${f.para}${f.nota ? `\n  ${f.nota}` : ''}`);
-  if (!direto) {
+  const jogo = noJogo(pedido);
+  saida.push(...jogo);
+  // Sem gancho no mapa, a busca por palavras ainda pode achar um.
+  if (!direto && !jogo.some((l) => l.includes('hooks fired'))) {
     const partes = alvo.split(/[\s:.#_]+/).filter((x) => x.length > 1);
     if (partes.length) {
       const pontos = (i) => { const n = i.nome.toLowerCase(); return partes.reduce((s, p) => s + (n.includes(p) ? 3 : 0), 0) - n.length / 100; };
