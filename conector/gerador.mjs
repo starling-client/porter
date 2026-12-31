@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { LINUX, OPT, caixa } from './caixa.mjs';
-import { LINK, LINK_CF, busca, doCurseforge, escreve, ganchos, repoDe, repositorio } from './github.mjs';
+import { LINK, LINK_CF, busca, doCurseforge, escreve, ganchos, repoDe, lerJar, repositorio, versaoCf } from './github.mjs';
 import { DADOS, DEMOROU, Recusa, emTempo, poeArquivos } from './projeto.mjs';
 
 const RAIZ = path.join(import.meta.dirname, '..');
@@ -103,7 +103,7 @@ export async function gera(pedido) {
   const alvo = path.join(DADOS, 'gerados', `${slug}-${v ? v.id : `gh${new Date().toISOString().slice(0, 10).replaceAll('-', '')}`}-${VERSAO}`);
   if (!fs.existsSync(alvo)) {
     if (!fazendo.has(alvo)) {
-      const obra = naVez(() => (v ? monta(p, v, alvo) : montaGithub(p, g, alvo)));
+      const obra = naVez(() => (v ? monta(p, v, alvo) : g.cf ? montaCurseforge(p, g, alvo) : montaGithub(p, g, alvo)));
       fazendo.set(alvo, obra);
       // Uma falha fica guardada um pouco: quem estava esperando em outra chamada recebe o motivo em vez de recomecar.
       obra.then(() => fazendo.delete(alvo), () => setTimeout(() => fazendo.delete(alvo), 45_000).unref());
@@ -111,6 +111,37 @@ export async function gera(pedido) {
     if (await emTempo(fazendo.get(alvo)) === DEMOROU) throw new Recusa('STILL READING the mod. Nothing is wrong: call open_project again now with the same "mod" to keep waiting.');
   }
   return { slug, alvo };
+}
+
+// O codigo do autor e melhor que o decompilado, entao ele vem primeiro. Sem ele, o arquivo do CurseForge, como no Modrinth.
+async function montaCurseforge(p, g, alvo) {
+  if (g.repo) try { return await montaGithub(p, g, alvo); } catch (e) { if (!e.semServir) throw e; }
+  const v = await versaoCf(g.cf), f = v.files[0];
+  if (f.size > MAX_JAR) throw new Recusa('This mod file is too big to port here.');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'porter-gera-')), proj = path.join(tmp, 'projeto'), de = path.join(tmp, 'java');
+  try {
+    const r = await fetch(f.url, { signal: AbortSignal.timeout(40_000) }).catch(() => null);
+    if (!r?.ok) throw new Recusa('The mod could not be downloaded from CurseForge. Try again in a minute.');
+    const b = Buffer.from(await r.arrayBuffer());
+    if (f.sha1 && createHash('sha1').update(b).digest('hex') !== f.sha1) throw new Recusa('The downloaded mod does not match CurseForge. Try again.');
+    const x = lerJar(b);
+    if (!x.licenca.spdx) throw new Recusa(x.licenca.motivo);
+    fs.writeFileSync(path.join(tmp, 'mod.jar'), b);
+    const fontes = fontesDe(tmp, await decompila(tmp), p.slug), nome = x.nome || p.title;
+    escreve(proj, g, { ...x, nome, descricao: x.descricao || g.descricao, java: fontes.map((n) => [n.replaceAll('\\', '/'), fs.readFileSync(path.join(de, n))]) });
+    const fora = recursos(de, proj), h = await roda(HOPPER, ['convert', path.join(proj, 'original')], path.dirname(HOPPER), 60_000, { pasta: tmp });
+    if (h.codigo) console.log(`hopper convert falhou em ${p.slug}: ${h.s.slice(0, 300)}`);
+    fs.writeFileSync(path.join(proj, 'PORTING.md'), `# ${nome}\n\n${ganchos(h.codigo ? '' : h.s)}`);
+    fs.writeFileSync(path.join(proj, 'README.md'), '');
+    await termina(proj, alvo, { ...p, title: nome }, { ...v, de: `the mod's file on CurseForge (${v.version_number}, decompiled; license ${x.licenca.spdx}, as the author wrote inside the file)` }, '', jaresDentro(tmp), fora);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }); }
+}
+const decompila = (tmp) => roda('java', ['-Xmx512m', '-jar', VINEFLOWER, '--log-level=error', '--thread-count=4', `--excluded-classes=.*/${EMBUTIDA}/.*`, path.join(tmp, 'mod.jar'), path.join(tmp, 'java')], tmp, 60_000, { pasta: tmp });
+// Um jar pode trazer outros dentro; o codigo deles nao aparece em original/.
+function jaresDentro(tmp) {
+  const nomes = fs.readFileSync(path.join(tmp, 'mod.jar')).toString('latin1'), dentro = nomes.match(/META-INF\/(?:jars|jarjar)\/[\w.+-]+\.jar/g) ?? [];
+  dentro.push(...(nomes.match(new RegExp(`[\\w/]+/${EMBUTIDA}/(?=[\\w/$-]+\\.class)`, 'g')) ?? []).map((n) => `/${n.slice(0, -1).replaceAll('/', '.')}`));
+  return [...new Set(dentro.map((n) => n.split('/').at(-1)))];
 }
 
 async function monta(p, v, alvo) {
@@ -125,12 +156,11 @@ async function monta(p, v, alvo) {
       if (createHash('sha512').update(b).digest('hex') !== f.hashes.sha512) throw new Recusa('The downloaded mod does not match Modrinth. Try again.');
       fs.writeFileSync(path.join(tmp, 'mod.jar'), b);
     };
-    const le = () => roda('java', ['-Xmx512m', '-jar', VINEFLOWER, '--log-level=error', '--thread-count=4', `--excluded-classes=.*/${EMBUTIDA}/.*`, path.join(tmp, 'mod.jar'), path.join(tmp, 'java')], tmp, 60_000, { pasta: tmp });
     // Pelo nome o Hopper escolhe o arquivo Fabric, ilegivel antes da 26.1: num mod mais velho ele recebe o arquivo NeoForge que escolhemos.
     const velho = !v.game_versions.some((g) => g.startsWith('2')), jar = path.join(tmp, 'mod.jar');
     const esqueleto = (alvo) => roda(HOPPER, ['port', alvo, '--target', 'sunrise', ...(velho ? [] : ['--game', jogo]), '--out', path.join(tmp, 'projeto')], path.dirname(HOPPER), 60_000, { pasta: tmp, rede: true });
     const traz = baixa();
-    const [d, h] = await Promise.all([traz.then(() => le()), velho ? traz.then(() => esqueleto(jar)) : esqueleto(p.slug)]);
+    const [d, h] = await Promise.all([traz.then(() => decompila(tmp)), velho ? traz.then(() => esqueleto(jar)) : esqueleto(p.slug)]);
     const proj = path.join(tmp, 'projeto');
     if (h.codigo || !fs.existsSync(path.join(proj, 'sunrise-mod.toml'))) {
       console.log(`hopper recusou ${p.slug}: ${h.s.slice(0, 600)}`);
@@ -139,24 +169,26 @@ async function monta(p, v, alvo) {
       const lic = h.s.match(/^License: (.*)$/m)?.[1];
       throw new Recusa(lic && !/\(Ok\)/i.test(lic) ? `The license of this mod does not allow sharing a port: ${lic}. Tell the user they need the author's permission, or another mod.` : 'A starter project could not be made for this mod. Tell the user this one does not work yet and suggest trying another.');
     }
-    const fontes = fs.existsSync(path.join(tmp, 'java')) ? fs.readdirSync(path.join(tmp, 'java'), { recursive: true }).filter((n) => n.endsWith('.java')) : [];
-    if (d.codigo || /OutOfMemoryError/.test(d.s)) {
-      console.log(`vineflower falhou em ${p.slug}: codigo ${d.codigo} ${d.s.slice(-300)}`);
-      throw new Recusa('Our server ran out of time or memory reading this mod. This is a limit of our server, not a problem with the mod or the link. Tell the user exactly that and suggest a smaller mod for now.');
-    }
-    if (!fontes.length) throw new Recusa('The code of this mod could not be read, so it cannot be ported here.');
-    const total = fontes.reduce((s, n) => s + fs.statSync(path.join(tmp, 'java', n)).size, 0);
-    if (total > MAX_JAVA) throw grandeDemais(total);
+    const fontes = fontesDe(tmp, d, p.slug);
     for (const n of fontes) { const d = path.join(proj, 'original', n); fs.mkdirSync(path.dirname(d), { recursive: true }); fs.copyFileSync(path.join(tmp, 'java', n), d); }
     const fora = recursos(path.join(tmp, 'java'), proj);
-    // Um jar pode trazer outros dentro; o codigo deles nao aparece em original/.
-    const nomes = fs.readFileSync(path.join(tmp, 'mod.jar')).toString('latin1');
-    const dentro = nomes.match(/META-INF\/(?:jars|jarjar)\/[\w.+-]+\.jar/g) ?? [];
-    dentro.push(...(nomes.match(new RegExp(`[\\w/]+/${EMBUTIDA}/(?=[\\w/$-]+\\.class)`, 'g')) ?? []).map((n) => `/${n.slice(0, -1).replaceAll('/', '.')}`));
-    await termina(proj, alvo, p, v, h.s, [...new Set(dentro.map((n) => n.split('/').at(-1)))], fora);
+    await termina(proj, alvo, p, v, h.s, jaresDentro(tmp), fora);
   } finally { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }); }
 }
 const grandeDemais = (total) => new Recusa(`This mod is too big to port here for now (${Math.round(total / 1000)} KB of code; the limit is ${MAX_JAVA / 1000} KB). The mod itself is fine: this is our limit. Tell the user exactly that and suggest a smaller mod; do not offer another big one.`);
+
+/** Os .java que sairam do arquivo, ou a recusa certa. */
+function fontesDe(tmp, d, slug) {
+  const fontes = fs.existsSync(path.join(tmp, 'java')) ? fs.readdirSync(path.join(tmp, 'java'), { recursive: true }).filter((n) => n.endsWith('.java')) : [];
+  if (d.codigo || /OutOfMemoryError/.test(d.s)) {
+    console.log(`vineflower falhou em ${slug}: codigo ${d.codigo} ${d.s.slice(-300)}`);
+    throw new Recusa('Our server ran out of time or memory reading this mod. This is a limit of our server, not a problem with the mod or the link. Tell the user exactly that and suggest a smaller mod for now.');
+  }
+  if (!fontes.length) throw new Recusa('The code of this mod could not be read, so it cannot be ported here.');
+  const total = fontes.reduce((s, n) => s + fs.statSync(path.join(tmp, 'java', n)).size, 0);
+  if (total > MAX_JAVA) throw grandeDemais(total);
+  return fontes;
+}
 
 async function montaGithub(p, g, alvo) {
   // Quem o Modrinth diz ser fechado so passa se o repositorio provar o contrario.

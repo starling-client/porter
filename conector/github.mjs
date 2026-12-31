@@ -2,7 +2,7 @@
 // GitHub, junto com a licenca que vale para ele. Nada do repositorio e executado.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { createGunzip } from 'node:zlib';
+import { createGunzip, inflateRawSync } from 'node:zlib';
 import { Readable } from 'node:stream';
 import { DADOS, MODELOS, Recusa } from './projeto.mjs';
 
@@ -43,7 +43,7 @@ export async function guardaChave(k) {
   fs.rmSync(novo, { force: true }); fs.writeFileSync(novo, k, { mode: 0o600 }); fs.renameSync(novo, f);
   return 'guardada';
 }
-/** O CurseForge so diz onde fica o codigo. O arquivo do mod nunca e baixado de la. */
+/** O CurseForge diz onde fica o codigo e tem o arquivo do mod, que serve quando o repositorio nao serve. */
 export async function doCurseforge(slug) {
   const k = chave();
   if (!k) throw new Recusa('CurseForge links cannot be opened here yet. Open the CurseForge page of the mod, find its "Source" link, and pass that GitHub link instead.');
@@ -51,8 +51,55 @@ export async function doCurseforge(slug) {
   const m = (await r?.json())?.data?.find((x) => x.slug === slug);
   if (!m) throw new Recusa('This mod was not found on CurseForge.');
   const repo = repoDe(m.links?.sourceUrl) ?? repoDe(m.links?.issuesUrl);
-  if (!repo) throw new Recusa(`The CurseForge page of this mod does not link to its code on GitHub, so its license and code cannot be read. ${SEM_LICENCA}`);
-  return { repo, titulo: m.name, descricao: String(m.summary ?? '').slice(0, 300), autor: (m.authors ?? []).map((a) => a.name).join(', '), pagina: `https://www.curseforge.com/minecraft/mc-mods/${slug}` };
+  return { repo, cf: m.id, titulo: m.name, descricao: String(m.summary ?? '').slice(0, 300), autor: (m.authors ?? []).map((a) => a.name).join(', '), pagina: `https://www.curseforge.com/minecraft/mc-mods/${slug}` };
+}
+
+/** O repositorio nao serve, mas nada nele diz que o mod e fechado: o arquivo do CurseForge ainda pode servir. */
+const semServir = (t) => Object.assign(new Recusa(t), { semServir: true });
+const novo = (g) => /^(?:2[6-9]|[3-9]\d)\./.test(g);
+/** O arquivo do CurseForge mais perto da nossa versao, no formato que o Modrinth usa. Os mesmos que servem la servem aqui. */
+export function escolheArquivo(arquivos) {
+  const todas = arquivos.map((f) => ({ f, jogos: f.gameVersions.filter((g) => /^\d+\.\d+(?:\.\d+)?$/.test(g)), fabric: f.gameVersions.includes('Fabric'), neo: f.gameVersions.includes('NeoForge') }));
+  const vale = (x) => (x.fabric || x.neo) && x.jogos.some(novo) || x.neo && x.jogos.some((g) => /^1\.21(\.\d+)?$/.test(g)), conta = (x) => (x.jogos.includes('26.3') ? 4 : x.jogos.some(novo) ? 2 : 0) + (x.fabric ? 1 : 0);
+  const x = todas.filter(vale).sort((a, b) => conta(b) - conta(a) || b.f.fileDate.localeCompare(a.f.fileDate))[0];
+  return x && { id: String(x.f.id), version_number: x.f.displayName, game_versions: x.jogos.sort((a, b) => a.localeCompare(b, 'en', { numeric: true })), files: [{ primary: true, url: x.f.downloadUrl, size: x.f.fileLength, sha1: x.f.hashes?.find((h) => h.algo === 1)?.value }], local: true };
+}
+// O nome que os autores escrevem, sem espacos nem pontuacao, e a licenca que ele quer dizer.
+const NOMES = [[/^(?:the)?mit(?:license|licence|x11)?(?:mit)?$/, 'MIT'], [/^(?:gnu)?agpl(?:v?3|30)?(?:only|orlater|0only|0orlater)?$|^gnuafferogeneralpubliclicense.*3/, 'AGPL-3.0-only'], [/^(?:gnu)?lgplv?21|^gnulesser.*21/, 'LGPL-2.1-only'], [/^(?:gnu)?lgpl(?:v?3.*)?$|^gnulesser.*3/, 'LGPL-3.0-only'],
+  [/^(?:gnu)?gplv?2|^gnugeneral.*2/, 'GPL-2.0-only'], [/^(?:gnu)?gpl(?:v?3.*)?$|^gnugeneral.*3/, 'GPL-3.0-only'], [/^mpl(?:v?20?)?$|^mozillapubliclicense/, 'MPL-2.0'], [/^apache(?:license)?(?:version|v)?(?:20?)?$/, 'Apache-2.0'], [/^cc0|^creativecommonszero|^creativecommonscc0/, 'CC0-1.0'], [/^(?:the)?unlicense$/, 'Unlicense'], [/^isc(?:license)?$/, 'ISC'], [/^bsd3/, 'BSD-3-Clause'], [/^bsd2/, 'BSD-2-Clause']];
+/** { spdx } pelo que o autor escreveu, ou { motivo }. */
+export function licencaEscrita(t) {
+  const s = String(t ?? '').trim(), limpo = s.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!limpo) return { motivo: `The mod's file does not say its license. ${SEM_LICENCA}` };
+  // "MIT, assets ARR" e parecidos: duas regras num campo so.
+  const spdx = FECHADO.test(s) ? null : NOMES.find(([r]) => r.test(limpo))?.[1];
+  return spdx && !PARTE.test(s) ? { spdx } : { motivo: `The author's own file on CurseForge says the license is "${s.replace(/[^\x20-\x7e]/g, '').slice(0, 80)}", so a port cannot be shared. ${SEM_LICENCA}` };
+}
+/** { id, nome, descricao, licenca } pelo que o autor escreveu dentro do .jar. */
+export function lerJar(b) {
+  const fim = b.lastIndexOf(Buffer.from('PK\x05\x06', 'latin1')), txt = {};
+  if (fim >= 0) for (let p = b.readUInt32LE(fim + 16), i = b.readUInt16LE(fim + 10); i > 0; i--) {
+    const nl = b.readUInt16LE(p + 28), nome = b.toString('utf8', p + 46, p + 46 + nl);
+    if (/^(?:META-INF\/(?:neoforge\.)?mods\.toml|fabric\.mod\.json)$/.test(nome) || /^(?:META-INF\/)?[^/]+$/.test(nome) && ehLicenca(nome)) {
+      const de = b.readUInt32LE(p + 42), ini = de + 30 + b.readUInt16LE(de + 26) + b.readUInt16LE(de + 28), cru = b.subarray(ini, ini + b.readUInt32LE(p + 20));
+      txt[nome] = (b.readUInt16LE(p + 10) === 8 ? inflateRawSync(cru, { maxOutputLength: 1e6 }) : cru).toString('utf8');
+    }
+    p += 46 + nl + b.readUInt16LE(p + 30) + b.readUInt16LE(p + 32);
+  }
+  const toml = txt['META-INF/neoforge.mods.toml'] ?? txt['META-INF/mods.toml'], campo = (n) => { const m = toml?.match(new RegExp(`^\\s*${n}\\s*=\\s*(?:'{3}([\\s\\S]*?)'{3}|"{3}([\\s\\S]*?)"{3}|"([^"\\n]*)"|'([^'\\n]*)')`, 'm')); return (m?.slice(1).find((x) => x !== undefined) ?? '').trim(); };
+  let j = {}; if (!toml) try { j = JSON.parse(txt['fabric.mod.json']); } catch {}
+  const id = String(j.id ?? campo('modId')).toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^[^a-z]+/, '').slice(0, 60), dita = licencaEscrita(toml ? campo('license') : [j.license ?? ''].flat().join(', '));
+  // Um arquivo de licenca dentro do .jar pode dizer mais que o campo, como imagens fechadas.
+  const arquivos = Object.fromEntries(Object.entries(txt).filter(([n]) => ehLicenca(n)).map(([n, t]) => [n.split('/').at(-1), t])), l = Object.keys(arquivos).length ? licenca(arquivos) : null;
+  const vale = !dita.spdx ? dita : l && !l.spdx ? { motivo: `${l.motivo} ${SEM_LICENCA}` } : { spdx: dita.spdx, textos: l?.textos ?? [['LICENSE', `License: ${dita.spdx}, as the author wrote inside the mod's file.\n`]] };
+  return { id: id.length > 1 ? id : 'ported_mod', nome: String(j.name ?? campo('displayName')), descricao: String(j.description ?? campo('description')), licenca: vale };
+}
+export async function versaoCf(id) {
+  const lista = async (loader) => (await (await pega(`https://api.curseforge.com/v1/mods/${id}/files?pageSize=50&modLoaderType=${loader}`, { quem: 'CurseForge', headers: { 'x-api-key': chave(), accept: 'application/json' } }))?.json())?.data ?? [];
+  const v = escolheArquivo([...new Map((await Promise.all([lista(4), lista(6)])).flat().map((f) => [f.id, f])).values()]);
+  if (!v) throw new Recusa('This mod has no Fabric file for Minecraft 26.1 or newer and no NeoForge file for 1.21 or newer, and other ones cannot be read yet.');
+  if (!v.files[0].url) throw new Recusa('The author of this mod does not let other sites download it from CurseForge. If the mod has a Modrinth page, use that link.');
+  return v;
 }
 
 // Cada licenca aceita, por um trecho que so ela tem, e o tamanho do texto padrao: o que passa muito disso tem regra a mais.
@@ -72,7 +119,12 @@ const ehLicenca = (n) => /(?:^|[^a-z])(?:licen[cs]es?|copying|unlicense)(?:[^a-z
 /** So diz que e livre quando esta claro para o repositorio inteiro. `raiz`: arquivos da raiz; `declarada`: o que o proprio mod declara. */
 export function licenca(raiz, declarada = '') {
   const arquivos = Object.entries(raiz).filter(([n]) => ehLicenca(n)), nao = (porque) => ({ motivo: porque });
-  if (!arquivos.length) return nao('The repository has no license file, so nobody may share changes to the mod.');
+  // O que o README fecha vale mesmo sem arquivo de licenca.
+  for (const [n, t] of Object.entries(raiz).filter(([n]) => /^readme/i.test(n))) {
+    // O endereco de um selo escreve o espaco como %20.
+    if (FECHADO.test(t.replaceAll('%20', ' ').replace(/commercial or\s+non-commercial/gi, ''))) return nao(`The ${n} says that part of this mod (such as its images) is not free, so a port cannot be shared.`);
+  }
+  if (!arquivos.length) return { ...nao('The repository has no license file, so nobody may share changes to the mod.'), falta: true };
   const achadas = [];
   for (const [n, t] of arquivos) {
     const limpo = t.replaceAll('\r', '').replace(/[ \t]+/g, ' ').trim(), s = TEXTOS.find(([, r]) => r.test(limpo));
@@ -83,10 +135,6 @@ export function licenca(raiz, declarada = '') {
     // O corpo da GPL e da Apache fala de "noncommercially" e de outras licencas: nelas so o comeco e o tamanho contam.
     if (FECHADO.test(/GPL|MPL|Apache|CC0/.test(s[0]) ? resto.slice(0, 400) : resto) || limpo.length > s[2]) return nao(`The license in ${n} has extra rules or keeps part of the mod closed, so a port cannot be shared.`);
     achadas.push(s[0]);
-  }
-  for (const [n, t] of Object.entries(raiz).filter(([n]) => /^readme/i.test(n))) {
-    // O endereco de um selo escreve o espaco como %20.
-    if (FECHADO.test(t.replaceAll('%20', ' ').replace(/commercial or\s+non-commercial/gi, ''))) return nao(`The ${n} says that part of this mod (such as its images) is not free, so a port cannot be shared.`);
   }
   if (FECHADO.test(declarada)) return nao('The mod\'s own files say "All Rights Reserved" while its repository has an open license. Only the author can say which one is right.');
   // A LGPL traz a GPL junto; com ela a que vale e a LGPL.
@@ -110,7 +158,7 @@ async function escolheRamo(repo, padrao) {
   const r = await pega(`https://github.com/${repo}.git/info/refs?service=git-upload-pack`);
   const cru = await r?.text() ?? '', refs = Object.fromEntries([...cru.matchAll(/([0-9a-f]{40}) refs\/heads\/([^\n\0]+)/g)].map((m) => [m[2], m[1]]));
   padrao ??= cru.match(/symref=HEAD:refs\/heads\/(\S+)/)?.[1];
-  if (!refs[padrao]) throw new Recusa('The code of this repository could not be read. Try again in a few minutes.');
+  if (!refs[padrao]) throw semServir('The code of this repository could not be read. Try again in a few minutes.');
   const nomeados = Object.keys(refs).map((n) => [n, doRamo(n)]).filter(([, v]) => nota(v) > 0).sort((a, b) => nota(b[1]) - nota(a[1])).slice(0, 3);
   const deles = await Promise.all([[padrao], ...nomeados.filter(([n]) => n !== padrao)].map(async ([n, v]) => {
     for (const f of ['gradle.properties', 'gradle/libs.versions.toml']) {
@@ -121,7 +169,7 @@ async function escolheRamo(repo, padrao) {
     return { ramo: n, sha: refs[n], jogo: v ?? doRamo(n) };
   }));
   const bom = deles.sort((a, b) => nota(b.jogo) - nota(a.jogo))[0];
-  if (!nota(bom.jogo)) throw new Recusa('The GitHub code of this mod is not for Minecraft 1.21 or newer, and older code cannot be ported here yet.');
+  if (!nota(bom.jogo)) throw semServir('The GitHub code of this mod is not for Minecraft 1.21 or newer, and older code cannot be ported here yet.');
   return bom;
 }
 
@@ -197,8 +245,8 @@ export async function busca(p) {
   const metas = [...tudo.keys()].filter((n) => MODS_TOML.test(n) && vale(n)), meta = troca(txt(metas.find((n) => n.endsWith('neoforge.mods.toml')) ?? metas.find((n) => n.endsWith('.json')) ?? metas[0] ?? ''));
   const campo = (...ns) => { for (const n of ns) { const v = meta.match(new RegExp(`["']?${n}["']?\\s*[=:]\\s*(?:'{3}([\\s\\S]*?)'{3}|"([^"\\n]*)"|'([^'\\n]*)')`)); const x = v && (v[1] ?? v[2] ?? v[3]); if (x && !x.includes('${')) return x.trim(); } return ''; };
   const l = licenca(raiz, [campo('license'), props.mod_license, props.license].filter(Boolean).join(' '));
-  if (!l.spdx) throw new Recusa(`${l.motivo} ${SEM_LICENCA}`);
-  if (/\byarn\b/i.test(`${txt('build.gradle')}${Object.keys(props).join(' ')}`) && nota(jogo) < 700) throw new Recusa('The GitHub code of this mod uses other names for the parts of the game, which cannot be read here yet.');
+  if (!l.spdx) throw (l.falta ? semServir : (t) => new Recusa(t))(`${l.motivo} ${SEM_LICENCA}`);
+  if (/\byarn\b/i.test(`${txt('build.gradle')}${Object.keys(props).join(' ')}`) && nota(jogo) < 700) throw semServir('The GitHub code of this mod uses other names for the parts of the game, which cannot be read here yet.');
   const java = new Map(), arquivos = new Map(), muitos = [...modulos].filter(vale).length > 1;
   const gerado = [...tudo.keys()].some((n) => /src\/generated\//.test(n)); let datagen = 0;
   for (const [n, b] of tudo) {
@@ -218,7 +266,7 @@ const aspas = (s, n) => JSON.stringify(String(s).replace(/[\0-\x1f\x7f]+/g, ' ')
 export function escreve(proj, p, x) {
   const poe = (n, t) => { const a = path.join(proj, n); fs.mkdirSync(path.dirname(a), { recursive: true }); fs.writeFileSync(a, t); };
   const [, nativo] = fs.readFileSync(path.join(MODELOS, 'better-climbing/sunrise-mod.toml'), 'utf8').replaceAll('\r', '').split(/^(?=\[native\])/m);
-  const pagina = `https://github.com/${p.repo}`, tipo = x.id.split('_').filter(Boolean).map((s) => s[0].toUpperCase() + s.slice(1)).join('');
+  const pagina = p.repo ? `https://github.com/${p.repo}` : p.pagina, tipo = x.id.split('_').filter(Boolean).map((s) => s[0].toUpperCase() + s.slice(1)).join('');
   poe('sunrise-mod.toml', `id = "${x.id}"\nname = ${aspas(x.nome, 80)}\nversion = "0.1.0"\ndescription = ${aspas(x.descricao, 300)}\nauthors = []\nlicense = "${x.licenca.spdx}"\ncredits = ${aspas(`Port of ${x.nome} by ${p.autor} (${x.licenca.spdx}, ${pagina}). Not affiliated with the original.`, 300)}\napi = "0.2"\nside = "both"\ncapabilities = ["registries"]\n\n${nativo}`);
   poe('Cargo.toml', `[package]\nname = "mod-${x.id.replaceAll('_', '-')}"\nversion = "0.1.0"\nedition = "2024"\nlicense = "${x.licenca.spdx}"\npublish = false\n\n[dependencies]\n# The pinned SDK's API crate, fetched into .sunrise/sdk/ by any \`cargo sunrise-mod\` command.\nsunrise-mod-api = { path = ".sunrise/sdk/api/crates/sunrise-mod-api" }\n`);
   poe('LICENSE', x.licenca.textos.map(([n, t]) => (x.licenca.textos.length > 1 ? `===== ${n}\n\n${t}` : t)).join('\n\n'));
