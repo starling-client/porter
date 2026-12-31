@@ -19,7 +19,7 @@ const troca = (f, de, para) => { const t = fs.readFileSync(f, 'utf8'), n = t.rep
 
 /** Prepara o projeto. Devolve o que dizer no PORTING.md, ou ''. */
 export function bichos(proj) {
-  const java = anda(path.join(proj, 'original')).filter((f) => f.endsWith('.java')).map((f) => fs.readFileSync(f, 'utf8'));
+  const java = anda(path.join(proj, 'original')).filter((f) => /\.(?:java|kt)$/.test(f)).map((f) => fs.readFileSync(f, 'utf8'));
   const gecko = java.some((t) => /\b(?:software\.bernie|com)\.geckolib\b/.test(t));
   const mobs = java.some((t) => /\bEntityType\.Builder\b|\bextends (?:Monster|PathfinderMob|Animal|TamableAnimal|Mob|FlyingMob|WaterAnimal|AbstractGolem|AgeableMob|LivingEntity)\b/.test(t));
   if (!gecko && !mobs) return '';

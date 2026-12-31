@@ -1,5 +1,6 @@
 // Conector MCP do porter. So escuta neste computador; um tunel pode levar ate ele, e ai
 // PORTER_SEGREDO vira parte do endereco (/<segredo>/mcp). Textos para a IA ficam em ingles.
+import { espera } from './android.mjs';
 import { tiraDoJogo } from './cerca.mjs';
 import { hostHeaderValidation } from '@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -33,7 +34,7 @@ const RULES = `You are helping someone who may not know how to code port a Java 
 const CONTINUA = 'This project is a copy of a port another person sent; theirs does not change. First compare original/ with the code and PROGRESS.md, feature by feature, and tell the user in a short list what is missing or wrong. Then do it, phase by phase, and update PROGRESS.md. Keep what already works. If nothing is missing, say so and do not submit.\n';
 
 // Limites por pessoa e por hora.
-const HORA = 3_600_000, LIMITES = { open_project: 20, look_up: 200, read_files: 120, save_files: 120, report_missing: 30, compile: 120, submit_port: 20, set_credit: 20 };
+const HORA = 3_600_000, LIMITES = { open_project: 20, look_up: 200, read_files: 120, save_files: 120, report_missing: 30, compile: 120, submit_port: 60, set_credit: 20 };
 const usos = new Map();
 setInterval(() => { const antes = Date.now() - HORA; for (const [k, v] of usos) if (v.at(-1) < antes) usos.delete(k); }, HORA).unref();
 // Quem entra sem conta pode entrar de novo e zerar o proprio limite: por isso todos eles juntos tambem tem um.
@@ -168,10 +169,10 @@ function servidor(pessoa, uso, endereco, prova = false, ia = null) {
   }));
   s.registerTool('submit_port', {
     title: 'Submit to the Starling library',
-    description: 'Sends the finished port to the Starling library queue, credited to the user\'s username, or Anonymous if they have none. Call it as soon as the port compiles and passes the tests, unless the user said they do not want it sent. It does not publish anything by itself.',
+    description: 'Sends the finished port to the Starling library queue, credited to the user\'s username, or Anonymous if they have none. Call it as soon as the port compiles and passes the tests, unless the user said they do not want it sent. It does not publish anything by itself. If it answers ANDROID BUILD STILL RUNNING, call it again to keep waiting.',
     inputSchema: { code: z.string(), notes: z.string().max(2000).optional().describe('In English: known differences from the original and what was not tested. No personal data.') },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
-  }, protege('submit_port', (a) => enviar(a)));
+  }, protege('submit_port', async (a) => { const t = await enviar(a); return t + await espera(projeto.pasta(a.code)); }));
   s.registerTool('set_credit', {
     title: 'Change the credit',
     description: 'Changes who a submitted port is credited to: the user\'s username or Anonymous. A new username replaces the old one in all of their ports. Use only what the user chose.',

@@ -15,7 +15,7 @@ const RAIZ = path.join(import.meta.dirname, '..');
 export const HOPPER = process.env.PORTER_HOPPER ?? (LINUX ? path.join(OPT, 'hopper/hopper') : path.join(RAIZ, 'hopper/cli/hopper/hopper.exe'));
 const VINEFLOWER = process.env.PORTER_VINEFLOWER ?? (LINUX ? path.join(OPT, 'vineflower/vineflower.jar') : path.join(RAIZ, 'dl/vineflower/vineflower.jar'));
 // Aumentar quando o projeto inicial mudar: os guardados da versao antiga deixam de ser usados.
-const VERSAO = 'g5';
+const VERSAO = 'g6';
 const JOGO = '26.3', MAX_JAR = 20e6, MAX_JAVA = 800_000;
 // Bibliotecas que o mod traz copiadas dentro do proprio pacote (no JEI sao 2 de cada 3 classes): nao sao codigo dele.
 const EMBUTIDA = '(modshade|shaded|relocated|repackaged)';
@@ -179,7 +179,7 @@ const grandeDemais = (total) => new Recusa(`This mod is too big to port here for
 
 /** Os .java que sairam do arquivo, ou a recusa certa. */
 function fontesDe(tmp, d, slug) {
-  const fontes = fs.existsSync(path.join(tmp, 'java')) ? fs.readdirSync(path.join(tmp, 'java'), { recursive: true }).filter((n) => n.endsWith('.java')) : [];
+  const fontes = fs.existsSync(path.join(tmp, 'java')) ? fs.readdirSync(path.join(tmp, 'java'), { recursive: true }).filter((n) => /\.(?:java|kt)$/.test(n)) : [];
   if (d.codigo || /OutOfMemoryError/.test(d.s)) {
     console.log(`vineflower falhou em ${slug}: codigo ${d.codigo} ${d.s.slice(-300)}`);
     throw new Recusa('Our server ran out of time or memory reading this mod. This is a limit of our server, not a problem with the mod or the link. Tell the user exactly that and suggest a smaller mod for now.');

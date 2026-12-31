@@ -1,6 +1,8 @@
 // Compila um projeto e roda os testes das contas.
+import { prepara } from './android.mjs';
 import { tiraDoJogo } from './cerca.mjs';
 import { acerta, paraEstavel } from './smod.mjs';
+import { embute } from './gecko_dentro.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -144,6 +146,7 @@ async function empacota(raiz) {
     fs.mkdirSync(path.dirname(path.join(obra, n)), { recursive: true }); fs.copyFileSync(path.join(raiz, n), path.join(obra, n));
   }
   trazSdk(raiz, obra);
+  embute(obra);
   const saida = path.join(obra, 'target/sunrise-mod');
   for (const n of fs.existsSync(saida) ? fs.readdirSync(saida) : []) if (n.endsWith('.smod')) fs.rmSync(path.join(saida, n));
   const r = await roda('cargo', ['sunrise-mod', 'build'], { cwd: obra, raiz, prazo: 120_000 });
@@ -155,6 +158,7 @@ async function empacota(raiz) {
   fs.mkdirSync(TESTES, { recursive: true });
   // Troca de uma vez: quem estiver baixando nunca pega um arquivo pela metade.
   fs.writeFileSync(`${alvo}.novo`, paraEstavel(fs.readFileSync(path.join(saida, feito)))); fs.renameSync(`${alvo}.novo`, alvo);
+  prepara(raiz, alvo);
   return `${chave}/${feito}`;
 }
 // Empacotar baixa uma parte do SDK, e a rede as vezes cai no meio.
