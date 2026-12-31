@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { LINUX, OPT, caixa } from './caixa.mjs';
+import { LINK, LINK_CF, busca, doCurseforge, escreve, ganchos, repoDe, repositorio } from './github.mjs';
 import { DADOS, DEMOROU, Recusa, emTempo, poeArquivos } from './projeto.mjs';
 
 const RAIZ = path.join(import.meta.dirname, '..');
@@ -40,10 +41,26 @@ async function modrinth(caminho) {
   return r.json();
 }
 
+const slugDe = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60).replace(/-+$/, '') || 'mod';
+const deGithub = (g) => ({ slug: slugDe(g.titulo), title: g.titulo, gh: g });
+// Quem olha se o mod ja existe e quem monta perguntam o mesmo em seguida, e o GitHub limita as perguntas por hora.
+const achados = new Map();
+async function achaFora(chave, f) {
+  const g = achados.get(chave);
+  if (g && Date.now() - g.quando < 3_600_000) return g.p;
+  const p = deGithub(await f());
+  if (achados.size > 500) achados.clear();
+  achados.set(chave, { p, quando: Date.now() });
+  return p;
+}
+
 /** Acha o mod pelo link, pelo slug ou pelo nome. */
 export async function acha(pedido) {
+  const cf = pedido.trim().match(LINK_CF)?.[1]?.toLowerCase(), gh = pedido.trim().match(LINK);
+  if (cf) return achaFora(`cf ${cf}`, () => doCurseforge(cf));
+  if (gh) return achaFora(`gh ${gh[1]}/${gh[2]}`.toLowerCase(), () => repositorio(`${gh[1]}/${gh[2]}`));
   const texto = pedido.trim(), link = texto.match(/modrinth\.com\/(?:mod|project)\/([\w-]+)/i)?.[1];
-  if (!link && /^https?:|\.com\b/i.test(texto)) throw new Recusa('Only Modrinth links work. If the mod is on Modrinth too, pass its name.');
+  if (!link && /^https?:|\.com\b/i.test(texto)) throw new Recusa('Only Modrinth, CurseForge and GitHub links work: the page of the mod itself, or its repository.');
   const slug = link ?? texto.toLowerCase().replace(/['’]/g, '').replace(/[\s_]+/g, '-');
   const p = SLUG.test(slug) ? await modrinth(`project/${slug}`) : null;
   if (p?.project_type === 'mod') return p;
@@ -51,7 +68,7 @@ export async function acha(pedido) {
   const { hits } = await modrinth(`search?limit=5&query=${encodeURIComponent(texto.slice(0, 80))}&facets=${encodeURIComponent('[["project_type:mod"]]')}`);
   const igual = hits.find((h) => h.title.toLowerCase() === texto.toLowerCase());
   if (igual) return modrinth(`project/${igual.slug}`);
-  throw new Recusa(hits.length ? `No mod has exactly this name. Ask the user which one it is, then pass its slug:\n${hits.map((h) => `${h.slug} (${h.title} by ${h.author})`).join('\n')}` : 'No mod with this name was found on Modrinth.');
+  throw new Recusa(hits.length ? `No mod has exactly this name. Ask the user which one it is, then pass its slug:\n${hits.map((h) => `${h.slug} (${h.title} by ${h.author})`).join('\n')}` : 'No mod with this name was found on Modrinth. If the mod is only on CurseForge, ask the user for its CurseForge link, or for the GitHub link of its code.');
 }
 
 async function versao(slug) {
@@ -77,11 +94,16 @@ async function naVez(f) {
 }
 /** Devolve a pasta do projeto inicial, feita uma vez por versao do mod. */
 export async function gera(pedido) {
-  const p = await acha(pedido), v = await versao(p.slug);
-  const slug = p.slug.toLowerCase().replaceAll('_', '-'), alvo = path.join(DADOS, 'gerados', `${slug}-${v.id}-${VERSAO}`);
+  const p = await acha(pedido), slug = p.slug.toLowerCase().replaceAll('_', '-');
+  // A licenca escrita no Modrinth muitas vezes esta errada ou velha. A que vale e a do repositorio que o autor aponta la.
+  const repo = p.gh ? null : repoDe(p.source_url), fechada = /LicenseRef|(?:^|-)N[CD](?:-|$)/i.test(p.license?.id ?? '');
+  let v = null, g = p.gh ?? null;
+  if (!g && !(fechada && repo)) v = await versao(p.slug).catch((e) => { if (!repo || !(e instanceof Recusa) || fechada) throw e; });
+  if (!g && !v) g = { repo, titulo: p.title, descricao: p.description, autor: repo.split('/')[0], fechada, pagina: `https://modrinth.com/mod/${p.slug}` };
+  const alvo = path.join(DADOS, 'gerados', `${slug}-${v ? v.id : `gh${new Date().toISOString().slice(0, 10).replaceAll('-', '')}`}-${VERSAO}`);
   if (!fs.existsSync(alvo)) {
     if (!fazendo.has(alvo)) {
-      const obra = naVez(() => monta(p, v, alvo));
+      const obra = naVez(() => (v ? monta(p, v, alvo) : montaGithub(p, g, alvo)));
       fazendo.set(alvo, obra);
       // Uma falha fica guardada um pouco: quem estava esperando em outra chamada recebe o motivo em vez de recomecar.
       obra.then(() => fazendo.delete(alvo), () => setTimeout(() => fazendo.delete(alvo), 45_000).unref());
@@ -124,26 +146,52 @@ async function monta(p, v, alvo) {
     }
     if (!fontes.length) throw new Recusa('The code of this mod could not be read, so it cannot be ported here.');
     const total = fontes.reduce((s, n) => s + fs.statSync(path.join(tmp, 'java', n)).size, 0);
-    if (total > MAX_JAVA) throw new Recusa(`This mod is too big to port here for now (${Math.round(total / 1000)} KB of code; the limit is ${MAX_JAVA / 1000} KB). The mod itself is fine: this is our limit. Tell the user exactly that and suggest a smaller mod; do not offer another big one.`);
+    if (total > MAX_JAVA) throw grandeDemais(total);
     for (const n of fontes) { const d = path.join(proj, 'original', n); fs.mkdirSync(path.dirname(d), { recursive: true }); fs.copyFileSync(path.join(tmp, 'java', n), d); }
     const fora = recursos(path.join(tmp, 'java'), proj);
     // Um jar pode trazer outros dentro; o codigo deles nao aparece em original/.
     const nomes = fs.readFileSync(path.join(tmp, 'mod.jar')).toString('latin1');
     const dentro = nomes.match(/META-INF\/(?:jars|jarjar)\/[\w.+-]+\.jar/g) ?? [];
     dentro.push(...(nomes.match(new RegExp(`[\\w/]+/${EMBUTIDA}/(?=[\\w/$-]+\\.class)`, 'g')) ?? []).map((n) => `/${n.slice(0, -1).replaceAll('/', '.')}`));
-    // O mod pode trazer arquivos para outros mods (ex.: o Controlify); a ferramenta exige que esses nomes sejam declarados.
-    const toml = texto(proj, 'sunrise-mod.toml'), meu = toml.match(/^id = "([^"]+)"/m)?.[1];
-    const nomesDe = ['assets', 'data'].map((x) => path.join(proj, x)).filter((x) => fs.existsSync(x)).flatMap((x) => fs.readdirSync(x));
-    const outrosNomes = [...new Set(nomesDe)].filter((n) => ![meu, 'minecraft', 'c', 'neoforge'].includes(n) && /^[a-z0-9_.-]+$/.test(n)).sort();
-    if (outrosNomes.length && !/^namespaces/m.test(toml)) fs.writeFileSync(path.join(proj, 'sunrise-mod.toml'), toml.replace(/^capabilities = .*$/m, (l) => `${l}\nnamespaces = ${JSON.stringify(outrosNomes)}`));
-    const extra = bichos(proj);
-    tiraDoJogo(proj);
-    poeArquivos(proj);
-    await completa(proj, p, v, h.s, [...new Set(dentro.map((n) => n.split('/').at(-1)))], fora, extra);
-    fs.mkdirSync(path.dirname(alvo), { recursive: true });
-    // Copia e renomeia: quem olhar no meio nunca ve um projeto pela metade.
-    fs.cpSync(proj, `${alvo}.tmp`, { recursive: true }); fs.renameSync(`${alvo}.tmp`, alvo);
+    await termina(proj, alvo, p, v, h.s, [...new Set(dentro.map((n) => n.split('/').at(-1)))], fora);
   } finally { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }); }
+}
+const grandeDemais = (total) => new Recusa(`This mod is too big to port here for now (${Math.round(total / 1000)} KB of code; the limit is ${MAX_JAVA / 1000} KB). The mod itself is fine: this is our limit. Tell the user exactly that and suggest a smaller mod; do not offer another big one.`);
+
+async function montaGithub(p, g, alvo) {
+  // Quem o Modrinth diz ser fechado so passa se o repositorio provar o contrario.
+  const x = await busca(g).catch((e) => { throw g.fechada && e instanceof Recusa && !/licen[sc]e|not free|try again/i.test(e.message) ? new Recusa(`The license of this mod on Modrinth does not allow sharing a port, and its GitHub repository could not prove otherwise: ${e.message} Tell the user they need the author's permission, or another mod.`) : e; }), total = [...x.java.values()].reduce((s, b) => s + b.length, 0);
+  if (total > MAX_JAVA) throw grandeDemais(total);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'porter-gera-')), proj = path.join(tmp, 'projeto');
+  try {
+    escreve(proj, g, x);
+    for (const [n, b] of x.arquivos) { const a = path.join(tmp, 'arquivos', n); fs.mkdirSync(path.dirname(a), { recursive: true }); fs.writeFileSync(a, b); }
+    const fora = recursos(path.join(tmp, 'arquivos'), proj);
+    // Aqui o Hopper so le o Java e diz os ganchos; a licenca ja foi conferida no repositorio.
+    const h = await roda(HOPPER, ['convert', path.join(proj, 'original')], path.dirname(HOPPER), 60_000, { pasta: tmp });
+    if (h.codigo) console.log(`hopper convert falhou em ${g.repo}: ${h.s.slice(0, 300)}`);
+    fs.writeFileSync(path.join(proj, 'PORTING.md'), `# ${x.nome}\n\n${ganchos(h.codigo ? '' : h.s)}`);
+    fs.writeFileSync(path.join(proj, 'README.md'), '');
+    if (x.datagen) fora.push(`${x.datagen} Java files that only generate data/ (the generated files came)`);
+    const v = { version_number: x.versao, game_versions: [x.jogo], de: `the author's code on GitHub (https://github.com/${g.repo}, branch ${x.ramo}, commit ${x.sha.slice(0, 10)}, license ${x.licenca.spdx} from its own license file)` };
+    await termina(proj, alvo, { ...p, title: x.nome }, v, '', [], fora);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }); }
+}
+
+/** O que falta igual para os dois caminhos: do projeto cru ao que a pessoa abre. */
+async function termina(proj, alvo, p, v, relatorio, dentro, fora) {
+  // O mod pode trazer arquivos para outros mods (ex.: o Controlify); a ferramenta exige que esses nomes sejam declarados.
+  const toml = texto(proj, 'sunrise-mod.toml'), meu = toml.match(/^id = "([^"]+)"/m)?.[1];
+  const nomesDe = ['assets', 'data'].map((x) => path.join(proj, x)).filter((x) => fs.existsSync(x)).flatMap((x) => fs.readdirSync(x));
+  const outrosNomes = [...new Set(nomesDe)].filter((n) => ![meu, 'minecraft', 'c', 'neoforge'].includes(n) && /^[a-z0-9_.-]+$/.test(n)).sort();
+  if (outrosNomes.length && !/^namespaces/m.test(toml)) fs.writeFileSync(path.join(proj, 'sunrise-mod.toml'), toml.replace(/^capabilities = .*$/m, (l) => `${l}\nnamespaces = ${JSON.stringify(outrosNomes)}`));
+  const extra = bichos(proj);
+  tiraDoJogo(proj);
+  poeArquivos(proj);
+  await completa(proj, p, v, relatorio, dentro, fora, extra);
+  fs.mkdirSync(path.dirname(alvo), { recursive: true });
+  // Copia e renomeia: quem olhar no meio nunca ve um projeto pela metade.
+  fs.cpSync(proj, `${alvo}.tmp`, { recursive: true }); fs.renameSync(`${alvo}.tmp`, alvo);
 }
 
 /** O Hopper so traz o idioma ingles. Sem as imagens, sons e outros idiomas o port compila, mas nada aparece no jogo. */
@@ -169,7 +217,7 @@ async function completa(proj, p, v, relatorio, dentro, fora, extra) {
   const corta = (t) => t.match(/^## (Converted code|Not ported)[\s\S]*/m)?.[0] ?? '';
   fs.writeFileSync(path.join(proj, 'PORTING.md'), `# ${p.title}: how to finish the port
 
-This guide was made automatically from the mod's file (version ${v.version_number}, for Minecraft ${v.game_versions.join(', ')}). The port targets Minecraft ${JOGO}. The notes below say where each part goes; they can be incomplete. The truth about what the mod does is the Java code in original/.
+This guide was made automatically from ${v.de ?? 'the mod\'s file'} (version ${v.version_number}, for Minecraft ${v.game_versions.join(', ')}). The port targets Minecraft ${JOGO}. The notes below say where each part goes; they can be incomplete. The truth about what the mod does is the Java code in original/.
 
 ## Phases
 
@@ -196,7 +244,7 @@ ${citados(`${porting}\n${lib}`)}\`\`\`
 
 - **Done:** starter project with empty hooks. It does nothing in the game yet.
 - **Next step:** phase 1 of PORTING.md.
-- **Automatic check of the original:** ${relatorio.match(/Verdict:[\s\S]*?\n(.*)/)?.[1]?.trim() ?? 'not available'}
+${v.de ? `- **Where original/ came from:** ${v.de}.\n` : ''}- **Automatic check of the original:** ${relatorio.match(/Verdict:[\s\S]*?\n(.*)/)?.[1]?.trim() ?? 'not available'}
 ${dentro.length ? `- **Not in original/:** the code of other libraries packed inside the mod (${dentro.join(', ')}). If a feature depends on it, say so instead of guessing.\n` : ''}${fora.length ? `- **Files of the mod that were not brought over:** ${fora.slice(0, 20).join(', ')}${fora.length > 20 ? ` and ${fora.length - 20} more` : ''}. If a feature needs one, write it down as a known difference and tell the user.\n` : ''}- **Decisions:** none yet.
 - **Open errors:** none.
 - **Tested in game:** nothing.
