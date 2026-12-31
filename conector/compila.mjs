@@ -99,10 +99,22 @@ function guardaSdk(raiz) {
 
 // Nomes que o jogo guarda para si (VANILLA_BIND_GROUP_LAYOUT_NAMES do Sunrise). O compilador aceita, mas o jogo nem abre.
 const RESERVADO = /\.(?:sampler|uniform_buffer|storage_buffer|texel_buffer)\(\s*"(DynamicTransforms|Projection|ChunkSection|TerrainUniform|Fog|Globals|Lighting|Sampler[012]|CloudInfo|CloudFaces|DissolveMaskSampler|InSampler|LightmapInfo|SpriteAnimationInfo|Sprite|CurrentSprite|NextSprite|GlintSampler|DepthBoundsSampler|Coeff[01])"/g;
+// Uma opcao errada some do menu sem aviso nenhum (SettingSpec::check do Sunrise). So olha o que esta escrito por extenso.
+const TXT = '"(?:[^"\\\\]|\\\\.)*"', NUM = '(-?[0-9][0-9_]*(?:\\.[0-9_]*)?)', E = '\\s*,\\s*';
+const CHAVE = /SettingSpec::(?:toggle|choice|range|color)\(\s*"([^"]*)"/g, COR = new RegExp(`SettingSpec::color\\(\\s*${TXT}${E}${TXT}${E}0x([0-9a-fA-F_]+)`, 'g');
+const FAIXA = new RegExp(`SettingSpec::range\\(\\s*${TXT}${E}${TXT}${E}${NUM}${E}${NUM}${E}${NUM}${E}${NUM}\\s*,?\\s*\\)`, 'g'), SOME = 'the game refuses it and the option never shows in the menu';
+function opcoes(t) {
+  const r = [];
+  for (const m of t.matchAll(CHAVE)) if (!/^(?!\.)[a-z0-9_.-]+$/.test(m[1])) r.push([m.index, `the setting key "${m[1]}" can only have lowercase letters, digits, _ - and . (${SOME}). Change it here and wherever it is read.`]);
+  for (const m of t.matchAll(COR)) if (parseInt(m[1].replaceAll('_', ''), 16) > 0xffffff) r.push([m.index, `a color setting is 0xRRGGBB, without alpha (${SOME}).`]);
+  for (const m of t.matchAll(FAIXA)) { const [min, max, passo, padrao] = m.slice(1).map((x) => Number(x.replaceAll('_', ''))); if (!(min < max && passo > 0 && passo <= max - min && padrao >= min && padrao <= max)) r.push([m.index, `SettingSpec::range takes min, max, step, default, in this order (${SOME}).`]); }
+  return r;
+}
 export function reservados(raiz) {
   const r = [];
   for (const n of listar(raiz).filter((x) => /^src\/.*\.rs$/.test(x))) {
     const t = ler(raiz, n).replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (x) => x.replace(/[^\n]/g, ' '));
+    for (const [i, x] of opcoes(t)) r.push(`${n}:${t.slice(0, i).split('\n').length}: ${x}`);
     for (const m of t.matchAll(RESERVADO)) r.push(`${n}:${t.slice(0, m.index).split('\n').length}: "${m[1]}" is a name the game keeps for itself, and with it the game closes at startup. Use another name (for example "My${m[1]}") here, wherever the texture or buffer is given to the pass, and in the shaders in assets/.`);
   }
   return r.join('\n');
