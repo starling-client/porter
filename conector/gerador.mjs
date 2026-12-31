@@ -15,7 +15,7 @@ const RAIZ = path.join(import.meta.dirname, '..');
 export const HOPPER = process.env.PORTER_HOPPER ?? (LINUX ? path.join(OPT, 'hopper/hopper') : path.join(RAIZ, 'hopper/cli/hopper/hopper.exe'));
 const VINEFLOWER = process.env.PORTER_VINEFLOWER ?? (LINUX ? path.join(OPT, 'vineflower/vineflower.jar') : path.join(RAIZ, 'dl/vineflower/vineflower.jar'));
 // Aumentar quando o projeto inicial mudar: os guardados da versao antiga deixam de ser usados.
-const VERSAO = 'g4';
+const VERSAO = 'g5';
 const JOGO = '26.3', MAX_JAR = 20e6, MAX_JAVA = 800_000;
 // Bibliotecas que o mod traz copiadas dentro do proprio pacote (no JEI sao 2 de cada 3 classes): nao sao codigo dele.
 const EMBUTIDA = '(modshade|shaded|relocated|repackaged)';
@@ -197,15 +197,22 @@ async function termina(proj, alvo, p, v, relatorio, dentro, fora) {
 /** O Hopper so traz o idioma ingles. Sem as imagens, sons e outros idiomas o port compila, mas nada aparece no jogo. */
 function recursos(de, para) {
   let cabe = 15e6;
-  const fora = [];
+  // Vai tudo, de qualquer tipo. Os que o jogo usa sempre vem primeiro; se o resto nao couber, fica de fora em vez de barrar o mod.
+  const fora = [], extras = [];
   for (const sub of ['assets', 'data'].filter((n) => fs.existsSync(path.join(de, n)))) for (const d of fs.readdirSync(path.join(de, sub), { recursive: true, withFileTypes: true })) {
     if (!d.isFile()) continue;
-    if (!/\.(?:png|json|mcmeta|ogg|fsh|vsh|glsl|txt|ttf|otf|nbt|mcfunction|bbmodel|obj|mtl|properties)$/i.test(d.name)) { if (!/\.(?:java|class)$/i.test(d.name)) fora.push(path.relative(de, path.join(d.parentPath, d.name)).replaceAll('\\', '/')); continue; }
     const a = path.join(d.parentPath, d.name), b = path.join(para, path.relative(de, a));
+    if (!/\.(?:png|json|mcmeta|ogg|wav|fsh|vsh|glsl|txt|ttf|otf|nbt|mcfunction|bbmodel|obj|mtl|properties)$/i.test(d.name)) { extras.push([a, b]); continue; }
     if (fs.existsSync(b)) continue;
     cabe -= fs.statSync(a).size;
     if (cabe < 0) throw new Recusa('The images and sounds of this mod are too big to port here for now (the limit is 15 MB). This is our limit, the mod is fine. Suggest a smaller mod.');
     fs.mkdirSync(path.dirname(b), { recursive: true }); fs.copyFileSync(a, b);
+  }
+  for (const [a, b] of extras.map((x) => [...x, fs.statSync(x[0]).size]).sort((x, y) => x[2] - y[2])) {
+    if (fs.existsSync(b)) continue;
+    const tam = fs.statSync(a).size;
+    if (tam > cabe) { fora.push(path.relative(de, a).replaceAll('\\', '/')); continue; }
+    cabe -= tam; fs.mkdirSync(path.dirname(b), { recursive: true }); fs.copyFileSync(a, b);
   }
   return fora;
 }

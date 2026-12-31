@@ -8,11 +8,11 @@ const AQUI = import.meta.dirname;
 export const DADOS = process.env.PORTER_DADOS ?? path.join(AQUI, 'dados');
 export const MODELOS = path.join(AQUI, 'modelos');
 const LETRAS = 'abcdefghjkmnpqrstuvwxyz23456789';
-const PODE_ESCREVER = /^(PROGRESS\.md|sunrise-mod\.toml|src\/(?:[a-z0-9_]+\/)*[a-z0-9_]+\.rs|(?:assets|data)\/(?:[a-z0-9_-]+\/)+[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.(?:json|mcmeta|png)|assets\/[a-z0-9_-]+\/shaders\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.(?:fsh|vsh|glsl))$/;
+const PODE_ESCREVER = /^(PROGRESS\.md|sunrise-mod\.toml|src\/(?:[a-z0-9_]+\/)*[a-z0-9_]+\.rs|(?:assets|data)(?:\/[a-z0-9_-][a-z0-9_.-]*){2,})$/;
 const PODE_APAGAR = /^(?:assets|data)\/(?!.*(?:^|\/)\.\.?(?:\/|$))[A-Za-z0-9_.\/ -]+$/;
 // Do sunrise-mod.toml so estas linhas mudam: licenca, autor e versao do jogo sao fixos.
 const semLivres = (t) => t.replaceAll('\r', '').split('\n').filter((l) => !/^(capabilities|description) = [^\n]*$/.test(l) && l.trim()).join('\n');
-const MAX_ARQUIVO = 200_000, MAX_ARQUIVOS = 80;
+const MAX_ARQUIVO = 200_000, MAX_RECURSO = 1_000_000, MAX_ARQUIVOS = 80;
 
 export class Recusa extends Error {}
 
@@ -115,7 +115,8 @@ export function listar(raiz, sub = '') {
   });
 }
 
-const TEXTO = /\.(?:md|rs|toml|java|json|mcmeta|txt|fsh|vsh|glsl|mcfunction|properties|obj|mtl)$|(?:^|\/)LICENSE$/i;
+// Pelo conteudo, nao pelo nome: qualquer tipo que for texto a IA pode ler.
+const ehTexto = (b) => { if (b.includes(0)) return false; try { new TextDecoder('utf-8', { fatal: true }).decode(b); return true; } catch { return false; } };
 /** A imagem para a IA ver, ou null. Muito grande faria o aplicativo recusar a conversa inteira. */
 export function imagem(raiz, nome) {
   if (!/\.png$/i.test(nome)) return null;
@@ -125,8 +126,9 @@ export function imagem(raiz, nome) {
 }
 /** O que mostrar no lugar de um arquivo que nao e texto. */
 export function resumo(raiz, nome) {
-  if (TEXTO.test(nome)) return null;
+  if (/\.(?:md|rs|toml|java|json)$/i.test(nome)) return null;
   const b = fs.readFileSync(path.join(raiz, nome));
+  if (ehTexto(b)) return null;
   return /\.png$/i.test(nome) && b.length > 24 ? `image, ${b.readUInt32BE(16)}x${b.readUInt32BE(20)}` : `${b.length} bytes`;
 }
 
@@ -137,13 +139,12 @@ export const ler = (raiz, nome) => {
 
 // Compilar ja pode ler arquivos do servidor (include_str!, env!, #[path]), entao isso nem e salvo.
 // A palavra e recusada em qualquer lugar: `use std::include_str as x` ou uma macro escondem a chamada.
-const MAX_PNG = 30_000, MAX_LADO = 256;
+const MAX_LADO = 1024;
 /** Os bytes de um PNG pequeno escrito em base64, ou o motivo de nao servir. Uma IA erra letras num texto longo: por isso confere tudo. */
 export function png(texto) {
   const t = texto.replace(/^data:image\/png;base64,/, '').replace(/\s+/g, '');
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(t)) return 'the content of a .png must be the image in base64';
   const b = Buffer.from(t, 'base64');
-  if (b.length > MAX_PNG) return `the image is over ${MAX_PNG / 1000} KB`;
   if (b.length < 57 || b.toString('hex', 0, 8) !== '89504e470d0a1a0a') return 'this is not a PNG image';
   const dados = [], cor = b[25], bits = b[24], w = b.readUInt32BE(16), h = b.readUInt32BE(20);
   let i = 8, fim = false;
@@ -157,8 +158,9 @@ export function png(texto) {
   if (!fim || i !== b.length || !dados.length) return 'the image is damaged or cut';
   if (!w || !h || w > MAX_LADO || h > MAX_LADO) return `the image is ${w}x${h}; the most is ${MAX_LADO}x${MAX_LADO}`;
   const canais = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[cor];
-  if (!canais || bits !== 8 || b[28]) return 'save the image as a normal 8-bit PNG, not interlaced';
-  try { if (inflateSync(Buffer.concat(dados), { maxOutputLength: 1_000_000 }).length !== h * (1 + w * canais)) return 'the image is damaged'; } catch { return 'the image is damaged'; }
+  // Nos outros formatos de PNG a conta do tamanho e diferente; a soma de cada pedaco ja foi conferida.
+  if (!canais || bits !== 8 || b[28]) return b;
+  try { if (inflateSync(Buffer.concat(dados), { maxOutputLength: 5_000_000 }).length !== h * (1 + w * canais)) return 'the image is damaged'; } catch { return 'the image is damaged'; }
   return b;
 }
 const PROIBIDO = [
@@ -178,12 +180,14 @@ export function salvar(raiz, arquivos, apagar = []) {
     else if (!ha.includes(n)) ruins.push(`${n}: there is no such file.`);
     else if (arquivos.some((a) => a.path === n)) ruins.push(`${n}: is both saved and deleted.`);
   }
-  for (const { path: caminho, content: conteudo } of arquivos) {
-    if (!PODE_ESCREVER.test(caminho)) ruins.push(`${caminho}: only PROGRESS.md, .rs files in src/, .json, .mcmeta and small .png files in assets/ or data/, shaders (.fsh, .vsh, .glsl) in assets/<name>/shaders/ and the capabilities line of sunrise-mod.toml can be saved.`);
+  for (const { path: caminho, content: conteudo, base64 } of arquivos) {
+    const recurso = /^(?:assets|data)\//.test(caminho), max = recurso ? MAX_RECURSO : MAX_ARQUIVO;
+    if (!PODE_ESCREVER.test(caminho)) ruins.push(`${caminho}: files of any type can be saved in assets/<name>/ or data/<name>/ (the game only reads names with small letters, digits, _, - and .), and also PROGRESS.md, .rs files in src/ and the capabilities and description lines of sunrise-mod.toml.`);
     else if (caminho.endsWith('.png')) { const b = png(conteudo); if (typeof b === 'string') ruins.push(`${caminho}: ${b}.`); else imagens.set(caminho, b); }
+    else if (base64) { const t = conteudo.replace(/\s+/g, ''); if (!recurso) ruins.push(`${caminho}: "base64" is only for files in assets/ or data/.`); else if (!/^[A-Za-z0-9+/]*={0,2}$/.test(t)) ruins.push(`${caminho}: the content is not base64.`); else imagens.set(caminho, Buffer.from(t, 'base64')); }
     if (caminho === 'sunrise-mod.toml' && semLivres(conteudo) !== semLivres(ler(raiz, caminho))) ruins.push('sunrise-mod.toml: only the capabilities and description lines can change.');
     if (caminho === DO_PORTER) ruins.push(`${caminho}: this file is part of the porter and cannot change. docs/FILES.md says how to use it.`);
-    if (Buffer.byteLength(conteudo) > MAX_ARQUIVO) ruins.push(`${caminho}: is over ${MAX_ARQUIVO / 1000} KB.`);
+    if (Buffer.byteLength(conteudo) > max) ruins.push(`${caminho}: is over ${max / 1000} KB.`);
     if (caminho.endsWith('.rs')) for (const [regra, nome] of PROIBIDO) if (regra.test(conteudo)) ruins.push(`${caminho}: cannot use ${nome} (not even in a comment). ${nome.startsWith('std::fs') ? 'To save files, use src/saved_files.rs: read docs/FILES.md.' : 'A mod does not need it.'}`);
   }
   if (new Set([...ha, ...arquivos.map((a) => a.path)].filter((n) => n.startsWith('src/'))).size > MAX_ARQUIVOS) ruins.push(`src/ is over ${MAX_ARQUIVOS} files.`);
