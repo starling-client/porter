@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { compilar, separa } from './compila.mjs';
+import { semEfeito } from './pedidos.mjs';
 import { igual, username, trocaUsername, valida } from './pessoas.mjs';
 import { DADOS, DO_PORTER, Recusa, base, ias, ler, listar, modelo as inicial, pasta } from './projeto.mjs';
 
@@ -37,6 +38,7 @@ function problemas(raiz) {
   const modelo = inicial(raiz), ruins = [];
   if (!modelo) return ['The starter project of this port was not found on the server.'];
   if (listar(modelo).filter((n) => n.endsWith('.rs')).every((n) => listar(raiz).includes(n) && ler(raiz, n) === ler(modelo, n))) return ['The port is still the empty starter project.'];
+  if (semEfeito(raiz)) return ['This port only creates settings: no hook uses them, so it would do nothing in the game. Connect the features to hooks. If Starling has no hook for any of them, send the list with report_missing and tell the user this mod cannot work in Starling yet. The project stays saved.'];
   const de = base(raiz) && path.join(BIBLIOTECA, base(raiz)), conta = (d) => listar(d).filter((n) => !['PROGRESS.md', 'submission.json', 'sunrise-mod.toml', DO_PORTER, 'docs/FILES.md'].includes(n));
   if (de && fs.existsSync(de) && conta(raiz).length === conta(de).length && conta(raiz).every((n) => fs.existsSync(path.join(de, n)) && fs.readFileSync(path.join(raiz, n)).equals(fs.readFileSync(path.join(de, n))))) return ['Nothing changed from the port it continues. Do what was missing first. If nothing is missing, tell the user the existing port is already complete.'];
   for (const nome of listar(modelo).filter((n) => n.endsWith('.rs'))) {

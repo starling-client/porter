@@ -221,7 +221,7 @@ This guide was made automatically from ${v.de ?? 'the mod\'s file'} (version ${v
 
 ## Phases
 
-1. **Plan.** Read original/ and list every feature in PROGRESS.md: what it does, which hook or call it will use, and what has no equivalent. Look up what you are missing with look_up before writing code.
+1. **Plan.** Read original/ and list every feature in PROGRESS.md: what it does, which hook or call it will use, and what has no equivalent. Look up what you are missing with look_up before writing code, and send what Starling does not have to the team with report_missing. If nothing the mod is mainly for can work, stop and ask the user before phase 2.
 2. **Logic.** Put the calculations in their own file in src/ that does not use mod_api, with #[test] functions whose expected values come from the Java.
 3. **Hooks.** Fill the hooks in src/lib.rs, one feature at a time. Compile after each one.
 4. **Check.** Compare with original/ again, feature by feature. Remove every TODO that is done. Write in PROGRESS.md the known differences and a table of what to test in the game and what should happen.
