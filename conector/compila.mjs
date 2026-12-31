@@ -97,6 +97,17 @@ function guardaSdk(raiz) {
   if (c && !fs.existsSync(c) && fs.existsSync(path.join(de, 'sdk', 'surface.json'))) { fs.mkdirSync(path.dirname(c), { recursive: true }); copiaInteira(de, c); }
 }
 
+// Nomes que o jogo guarda para si (VANILLA_BIND_GROUP_LAYOUT_NAMES do Sunrise). O compilador aceita, mas o jogo nem abre.
+const RESERVADO = /\.(?:sampler|uniform_buffer|storage_buffer|texel_buffer)\(\s*"(DynamicTransforms|Projection|ChunkSection|TerrainUniform|Fog|Globals|Lighting|Sampler[012]|CloudInfo|CloudFaces|DissolveMaskSampler|InSampler|LightmapInfo|SpriteAnimationInfo|Sprite|CurrentSprite|NextSprite|GlintSampler|DepthBoundsSampler|Coeff[01])"/g;
+export function reservados(raiz) {
+  const r = [];
+  for (const n of listar(raiz).filter((x) => /^src\/.*\.rs$/.test(x))) {
+    const t = ler(raiz, n).replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (x) => x.replace(/[^\n]/g, ' '));
+    for (const m of t.matchAll(RESERVADO)) r.push(`${n}:${t.slice(0, m.index).split('\n').length}: "${m[1]}" is a name the game keeps for itself, and with it the game closes at startup. Use another name (for example "My${m[1]}") here, wherever the texture or buffer is given to the pass, and in the shaders in assets/.`);
+  }
+  return r.join('\n');
+}
+
 const PRESO = /^error: .*\(os error (?:5|32)\)/m;
 async function confere(raiz) {
   let r;
@@ -169,8 +180,9 @@ export function compilar(raiz, comTestes = true, comPacote = false) {
     try {
       const inicio = Date.now(), movidos = tiraDoJogo(raiz);
       const [c, t] = await Promise.all([confere(raiz), comTestes ? testes(raiz) : []]);
-      const smod = comPacote && c.codigo === 0 ? await tentaEmpacotar(raiz) : null;
-      return { smod, movidos, passou: c.codigo === 0, estourou: c.estourou, texto: limpa(c.saida, raiz), testes: t, segundos: (Date.now() - inicio) / 1000 };
+      const nomes = reservados(raiz), passou = c.codigo === 0 && !nomes;
+      const smod = comPacote && passou ? await tentaEmpacotar(raiz) : null;
+      return { smod, movidos, passou, estourou: c.estourou, texto: [nomes, c.codigo ? limpa(c.saida, raiz) : ''].filter(Boolean).join('\n'), testes: t, segundos: (Date.now() - inicio) / 1000 };
     } finally { solta(); }
   });
   const fim = vez.catch(() => {}).then(() => { if (filas.get(raiz) === fim) filas.delete(raiz); });

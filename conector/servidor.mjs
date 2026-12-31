@@ -116,14 +116,15 @@ function servidor(pessoa, uso, endereco, prova = false, ia = null) {
   }, protege('look_up', ({ queries }) => queries.map(consulta).join('\n\n')));
   s.registerTool('save_files', {
     title: 'Save files',
-    description: 'Saves whole files to the project: PROGRESS.md, .rs files in src/, .json and .mcmeta files in assets/ or data/, and the capabilities line of sunrise-mod.toml. The previous version is kept.',
-    inputSchema: { code: z.string(), files: z.array(z.object({ path: z.string().describe('e.g. src/lib.rs'), content: z.string().describe('The whole file') })).min(1).max(20), model: z.string().max(200).optional().describe('Always pass it: the name of the AI model you are, with the version only if you are sure of it. Never guess. Only the reviewers see it.') },
+    description: 'Saves whole files to the project: PROGRESS.md, .rs files in src/, .json and .mcmeta files in assets/ or data/, shaders (.fsh, .vsh, .glsl) in assets/<name>/shaders/, small .png images in assets/ (content in base64, up to 30 KB and 256x256), and the capabilities line of sunrise-mod.toml. Can also delete files of assets/ and data/. The previous version is kept.',
+    inputSchema: { code: z.string(), files: z.array(z.object({ path: z.string().describe('e.g. src/lib.rs'), content: z.string().describe('The whole file') })).max(20).default([]), delete: z.array(z.string()).max(40).optional().describe('Files of assets/ or data/ the port should not have'), model: z.string().max(200).optional().describe('Always pass it: the name of the AI model you are, with the version only if you are sure of it. Never guess. Only the reviewers see it.') },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, protege('save_files', ({ code, files, model }) => {
-    const raiz = projeto.pasta(code);
-    projeto.salvar(raiz, files); trabalhos.delete(raiz);
-    projeto.anotaIa(raiz, ia, model, files.length);
-    return `Saved: ${files.map((a) => a.path).join(', ')}.`;
+  }, protege('save_files', ({ code, files, model, delete: apagar = [] }) => {
+    const raiz = projeto.pasta(code), saem = [...new Set(apagar)];
+    if (!files.length && !saem.length) throw new projeto.Recusa('Nothing to save or delete.');
+    projeto.salvar(raiz, files, saem); trabalhos.delete(raiz);
+    if (files.length) projeto.anotaIa(raiz, ia, model, files.length);
+    return [files.length && `Saved: ${files.map((a) => a.path).join(', ')}.`, saem.length && `Deleted: ${saem.join(', ')}.`].filter(Boolean).join('\n');
   }));
   s.registerTool('compile', {
     title: 'Compile and test',

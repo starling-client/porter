@@ -25,6 +25,8 @@ export function recusado(nome) {
 }
 
 const leva = (de, para) => { fs.mkdirSync(path.dirname(para), { recursive: true }); fs.renameSync(de, para); };
+// O que ja tem um nome livre vem primeiro, para um arquivo mudado nunca cair em cima de outro.
+const anda = (raiz, topo) => { const todos = fs.readdirSync(path.join(raiz, topo), { recursive: true, withFileTypes: true }).filter((d) => d.isFile()).map((d) => path.relative(raiz, path.join(d.parentPath, d.name)).replaceAll('\\', '/')).sort(), conta = new Map(); for (const n of todos) conta.set(n.toLowerCase(), (conta.get(n.toLowerCase()) ?? 0) + 1); return todos.sort((a, b) => conta.get(a.toLowerCase()) - conta.get(b.toLowerCase())); };
 const json = (f) => { try { const j = JSON.parse(fs.readFileSync(f, 'utf8')); return j && typeof j === 'object' && !Array.isArray(j) ? j : null; } catch { return null; } };
 
 /** Tira do caminho o que o jogo recusaria. Devolve o texto do que mudou agora, ou ''. */
@@ -32,6 +34,14 @@ export function tiraDoJogo(raiz) {
   const toml = path.join(raiz, 'sunrise-mod.toml'), id = fs.existsSync(toml) && fs.readFileSync(toml, 'utf8').match(/^id = "([a-z0-9_]+)"/m)?.[1];
   if (!id) return '';
   const nomes = ['assets', 'data'].filter((t) => fs.existsSync(path.join(raiz, t))).flatMap((t) => fs.readdirSync(path.join(raiz, t), { recursive: true, withFileTypes: true }).filter((d) => d.isFile()).map((d) => path.relative(raiz, path.join(d.parentPath, d.name)).replaceAll('\\', '/')));
+  // A.java e a.java na mesma pasta (nomes embaralhados): o Windows nao separa os dois, e o empacotador recusa o port todo.
+  const vistos = new Set();
+  for (const n of fs.existsSync(path.join(raiz, 'original')) ? anda(raiz, 'original') : []) {
+    let novo = n;
+    for (let i = 2; vistos.has(novo.toLowerCase()); i++) novo = n.replace(/(\.[^./]+)?$/, `_${i}$1`);
+    if (novo !== n) leva(path.join(raiz, n), path.join(raiz, novo));
+    vistos.add(novo.toLowerCase());
+  }
   const movidos = new Map(), guardados = [];
   // Os que uma versao antiga desta conta ja levou sozinhos para a pasta do mod.
   const levou = fs.existsSync(path.join(raiz, AVISO)) && fs.readFileSync(path.join(raiz, AVISO), 'utf8').includes(`assets/minecraft/shaders/core/ -> assets/${id}/shaders/core/`);

@@ -2,12 +2,14 @@
 import { randomInt } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { crc32, inflateSync } from 'node:zlib';
 
 const AQUI = import.meta.dirname;
 export const DADOS = process.env.PORTER_DADOS ?? path.join(AQUI, 'dados');
 export const MODELOS = path.join(AQUI, 'modelos');
 const LETRAS = 'abcdefghjkmnpqrstuvwxyz23456789';
-const PODE_ESCREVER = /^(PROGRESS\.md|sunrise-mod\.toml|src\/(?:[a-z0-9_]+\/)*[a-z0-9_]+\.rs|(?:assets|data)\/(?:[a-z0-9_-]+\/)+[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.(?:json|mcmeta))$/;
+const PODE_ESCREVER = /^(PROGRESS\.md|sunrise-mod\.toml|src\/(?:[a-z0-9_]+\/)*[a-z0-9_]+\.rs|(?:assets|data)\/(?:[a-z0-9_-]+\/)+[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.(?:json|mcmeta|png)|assets\/[a-z0-9_-]+\/shaders\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.(?:fsh|vsh|glsl))$/;
+const PODE_APAGAR = /^(?:assets|data)\/(?!.*(?:^|\/)\.\.?(?:\/|$))[A-Za-z0-9_.\/ -]+$/;
 // Do sunrise-mod.toml so estas linhas mudam: licenca, autor e versao do jogo sao fixos.
 const semLivres = (t) => t.replaceAll('\r', '').split('\n').filter((l) => !/^(capabilities|description) = [^\n]*$/.test(l) && l.trim()).join('\n');
 const MAX_ARQUIVO = 200_000, MAX_ARQUIVOS = 80;
@@ -135,6 +137,30 @@ export const ler = (raiz, nome) => {
 
 // Compilar ja pode ler arquivos do servidor (include_str!, env!, #[path]), entao isso nem e salvo.
 // A palavra e recusada em qualquer lugar: `use std::include_str as x` ou uma macro escondem a chamada.
+const MAX_PNG = 30_000, MAX_LADO = 256;
+/** Os bytes de um PNG pequeno escrito em base64, ou o motivo de nao servir. Uma IA erra letras num texto longo: por isso confere tudo. */
+export function png(texto) {
+  const t = texto.replace(/^data:image\/png;base64,/, '').replace(/\s+/g, '');
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(t)) return 'the content of a .png must be the image in base64';
+  const b = Buffer.from(t, 'base64');
+  if (b.length > MAX_PNG) return `the image is over ${MAX_PNG / 1000} KB`;
+  if (b.length < 57 || b.toString('hex', 0, 8) !== '89504e470d0a1a0a') return 'this is not a PNG image';
+  const dados = [], cor = b[25], bits = b[24], w = b.readUInt32BE(16), h = b.readUInt32BE(20);
+  let i = 8, fim = false;
+  for (let n = 0; i + 12 <= b.length && !fim; n++) {
+    const tam = b.readUInt32BE(i), tipo = b.toString('latin1', i + 4, i + 8);
+    if (i + 12 + tam > b.length || (n === 0) !== (tipo === 'IHDR') || (tipo === 'IHDR' && tam !== 13)) return 'the image is damaged or cut';
+    if (crc32(b.subarray(i + 4, i + 8 + tam)) !== b.readUInt32BE(i + 8 + tam)) return 'the image is damaged: some letters of the base64 are wrong';
+    if (tipo === 'IDAT') dados.push(b.subarray(i + 8, i + 8 + tam));
+    fim = tipo === 'IEND'; i += 12 + tam;
+  }
+  if (!fim || i !== b.length || !dados.length) return 'the image is damaged or cut';
+  if (!w || !h || w > MAX_LADO || h > MAX_LADO) return `the image is ${w}x${h}; the most is ${MAX_LADO}x${MAX_LADO}`;
+  const canais = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[cor];
+  if (!canais || bits !== 8 || b[28]) return 'save the image as a normal 8-bit PNG, not interlaced';
+  try { if (inflateSync(Buffer.concat(dados), { maxOutputLength: 1_000_000 }).length !== h * (1 + w * canais)) return 'the image is damaged'; } catch { return 'the image is damaged'; }
+  return b;
+}
 const PROIBIDO = [
   [/\b(?:include|include_str|include_bytes)\b/, 'include!, include_str! and include_bytes!'],
   [/\b(?:env|option_env)\b/, 'env! and std::env'],
@@ -145,22 +171,29 @@ const PROIBIDO = [
   [/\b(?:fs|net|process|os)\s*(?:::|\/[*\/])|\bstd\s*::\s*\{[^;]*\b(?:fs|net|process|os)\b/, 'std::fs, std::net, std::process and std::os'],
 ];
 
-export function salvar(raiz, arquivos) {
-  const ruins = [];
+export function salvar(raiz, arquivos, apagar = []) {
+  const ruins = [], ha = listar(raiz), imagens = new Map();
+  for (const n of apagar) {
+    if (!PODE_APAGAR.test(n)) ruins.push(`${n}: only files in assets/ or data/ can be deleted.`);
+    else if (!ha.includes(n)) ruins.push(`${n}: there is no such file.`);
+    else if (arquivos.some((a) => a.path === n)) ruins.push(`${n}: is both saved and deleted.`);
+  }
   for (const { path: caminho, content: conteudo } of arquivos) {
-    if (!PODE_ESCREVER.test(caminho)) ruins.push(`${caminho}: only PROGRESS.md, .rs files in src/, .json and .mcmeta files in assets/ or data/ and the capabilities line of sunrise-mod.toml can be saved.`);
+    if (!PODE_ESCREVER.test(caminho)) ruins.push(`${caminho}: only PROGRESS.md, .rs files in src/, .json, .mcmeta and small .png files in assets/ or data/, shaders (.fsh, .vsh, .glsl) in assets/<name>/shaders/ and the capabilities line of sunrise-mod.toml can be saved.`);
+    else if (caminho.endsWith('.png')) { const b = png(conteudo); if (typeof b === 'string') ruins.push(`${caminho}: ${b}.`); else imagens.set(caminho, b); }
     if (caminho === 'sunrise-mod.toml' && semLivres(conteudo) !== semLivres(ler(raiz, caminho))) ruins.push('sunrise-mod.toml: only the capabilities and description lines can change.');
     if (caminho === DO_PORTER) ruins.push(`${caminho}: this file is part of the porter and cannot change. docs/FILES.md says how to use it.`);
     if (Buffer.byteLength(conteudo) > MAX_ARQUIVO) ruins.push(`${caminho}: is over ${MAX_ARQUIVO / 1000} KB.`);
     if (caminho.endsWith('.rs')) for (const [regra, nome] of PROIBIDO) if (regra.test(conteudo)) ruins.push(`${caminho}: cannot use ${nome} (not even in a comment). ${nome.startsWith('std::fs') ? 'To save files, use src/saved_files.rs: read docs/FILES.md.' : 'A mod does not need it.'}`);
   }
-  if (new Set([...listar(raiz), ...arquivos.map((a) => a.path)].filter((n) => n.startsWith('src/'))).size > MAX_ARQUIVOS) ruins.push(`src/ is over ${MAX_ARQUIVOS} files.`);
+  if (new Set([...ha, ...arquivos.map((a) => a.path)].filter((n) => n.startsWith('src/'))).size > MAX_ARQUIVOS) ruins.push(`src/ is over ${MAX_ARQUIVOS} files.`);
   if (ruins.length) throw new Recusa(`Nothing was saved.\n${ruins.join('\n')}`);
   const copia = path.join(raiz, '.historico', new Date().toISOString().replace(/[:.]/g, '-'));
   for (const { path: caminho, content: conteudo } of arquivos) {
     const alvo = path.join(raiz, caminho);
     if (fs.existsSync(alvo)) fs.cpSync(alvo, path.join(copia, caminho));
     fs.mkdirSync(path.dirname(alvo), { recursive: true });
-    fs.writeFileSync(alvo, conteudo);
+    fs.writeFileSync(alvo, imagens.get(caminho) ?? conteudo);
   }
+  for (const n of apagar) { const alvo = path.join(raiz, n); fs.cpSync(alvo, path.join(copia, n)); fs.rmSync(alvo); }
 }
