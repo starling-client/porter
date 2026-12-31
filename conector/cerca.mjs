@@ -8,6 +8,11 @@ const DO_JOGO = /^(assets|data)\/(minecraft|c|neoforge)\/(.+)$/;
 // Fora disto o caminho nem existe para o jogo, nem no Java (assets/icon.png, nomes com maiuscula ou espaco).
 const INVALIDO = (n) => !/^(?:assets|data)(?:\/[a-z0-9_.-]+){2,}$/.test(n) || /\/\.{1,2}\//.test(n);
 const PELO_NOME = { data: /^(?:loot_table|structure|function|predicate|item_modifier)\//, assets: /^(?:textures|sounds|models|font|shaders)\// };
+// Trocar so metade de um shader do jogo (glint.fsh sem glint.vsh) nao troca nada fora da pasta dele, e sozinho o jogo o
+// junta com outro par e recusa o mod inteiro.
+const SHADER = /^(assets\/([^/]+)\/shaders\/core\/([^/]+))\.(fsh|vsh)$/;
+const DO_JOGO_SHADER = new Set('animate_sprite_blit animate_sprite_interpolate blit_depth blit_screen block clouds entity glint gui integrate_depth item lightmap oit_composite oit_depth_bounds_cull panorama particle position position_color position_tex position_tex_color rendertype_beacon_beam rendertype_crumbling rendertype_end_portal rendertype_entity_shadow rendertype_leash rendertype_lightning rendertype_lines rendertype_outline rendertype_water_mask sky stars terrain text world_border'.split(' '));
+const semPar = (raiz, n) => { const m = n.match(SHADER); return !!m && !fs.existsSync(path.join(raiz, `${m[1]}.${m[4] === 'fsh' ? 'vsh' : 'fsh'}`)); };
 export const AVISO = 'docs/MOVED_FILES.md', GUARDADOS = 'original/minecraft_files';
 
 export function recusado(nome) {
@@ -28,8 +33,12 @@ export function tiraDoJogo(raiz) {
   if (!id) return '';
   const nomes = ['assets', 'data'].filter((t) => fs.existsSync(path.join(raiz, t))).flatMap((t) => fs.readdirSync(path.join(raiz, t), { recursive: true, withFileTypes: true }).filter((d) => d.isFile()).map((d) => path.relative(raiz, path.join(d.parentPath, d.name)).replaceAll('\\', '/')));
   const movidos = new Map(), guardados = [];
+  // Os que uma versao antiga desta conta ja levou sozinhos para a pasta do mod.
+  const levou = fs.existsSync(path.join(raiz, AVISO)) && fs.readFileSync(path.join(raiz, AVISO), 'utf8').includes(`assets/minecraft/shaders/core/ -> assets/${id}/shaders/core/`);
+  const meias = new Set(nomes.filter((n) => { const m = n.match(SHADER); return m && semPar(raiz, n) && (m[2] === 'minecraft' || (levou && m[2] === id && DO_JOGO_SHADER.has(m[3]))); }));
+  for (const n of meias) { leva(path.join(raiz, n), path.join(raiz, GUARDADOS, n)); guardados.push(n); }
   const conta = (de, para) => movidos.set(`${path.posix.dirname(de)}/ -> ${path.posix.dirname(para)}/`, (movidos.get(`${path.posix.dirname(de)}/ -> ${path.posix.dirname(para)}/`) ?? 0) + 1);
-  for (const n of nomes.filter(recusado)) {
+  for (const n of nomes.filter((x) => !meias.has(x) && recusado(x))) {
     if (INVALIDO(n)) { leva(path.join(raiz, n), path.join(raiz, GUARDADOS, n)); guardados.push(n); continue; }
     const [, topo, , resto] = n.match(DO_JOGO), aqui = path.join(raiz, n), novo = `${topo}/${id}/${resto}`, la = path.join(raiz, novo);
     // O jogo junta os textos de todas as pastas: os que ja estao na do mod ganham.
