@@ -8,14 +8,14 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { LINUX, OPT, caixa } from './caixa.mjs';
-import { LINK, LINK_CF, busca, doCurseforge, escreve, ganchos, repoDe, lerJar, repositorio, versaoCf } from './github.mjs';
+import { LINK, LINK_CF, busca, doCurseforge, escreve, ganchos, lado, repoDe, lerJar, repositorio, versaoCf } from './github.mjs';
 import { DADOS, DEMOROU, Recusa, emTempo, poeArquivos } from './projeto.mjs';
 
 const RAIZ = path.join(import.meta.dirname, '..');
 export const HOPPER = process.env.PORTER_HOPPER ?? (LINUX ? path.join(OPT, 'hopper/hopper') : path.join(RAIZ, 'hopper/cli/hopper/hopper.exe'));
 const VINEFLOWER = process.env.PORTER_VINEFLOWER ?? (LINUX ? path.join(OPT, 'vineflower/vineflower.jar') : path.join(RAIZ, 'dl/vineflower/vineflower.jar'));
 // Aumentar quando o projeto inicial mudar: os guardados da versao antiga deixam de ser usados.
-const VERSAO = 'g6';
+const VERSAO = 'g9';
 const JOGO = '26.3', MAX_JAR = 20e6, MAX_JAVA = 800_000;
 // Bibliotecas que o mod traz copiadas dentro do proprio pacote (no JEI sao 2 de cada 3 classes): nao sao codigo dele.
 const EMBUTIDA = '(modshade|shaded|relocated|repackaged)';
@@ -172,6 +172,9 @@ async function monta(p, v, alvo) {
     const fontes = fontesDe(tmp, d, p.slug);
     for (const n of fontes) { const d = path.join(proj, 'original', n); fs.mkdirSync(path.dirname(d), { recursive: true }); fs.copyFileSync(path.join(tmp, 'java', n), d); }
     const fora = recursos(path.join(tmp, 'java'), proj);
+    // O Hopper marca "both" quando o mod nao diz nada. So fica assim se ele tem conteudo ou rede propria.
+    const toml = texto(proj, 'sunrise-mod.toml');
+    if (lado(new Map(fontes.map((n) => [n, fs.readFileSync(path.join(tmp, 'java', n))]))) === 'client') fs.writeFileSync(path.join(proj, 'sunrise-mod.toml'), toml.replace(/^side = "both"/m, 'side = "client"'));
     await termina(proj, alvo, p, v, h.s, jaresDentro(tmp), fora);
   } finally { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }); }
 }
@@ -267,6 +270,14 @@ This guide was made automatically from ${v.de ?? 'the mod\'s file'} (version ${v
 
 Settings of the original: make them mod settings, which the game saves and shows in its menu (look up "setting"). Anything else it keeps between sessions, such as a config file or data of a world: save it with src/saved_files.rs, read docs/FILES.md.
 Mixins on the game's own functions are not available here: use hooks. If a feature has no hook, that is a known difference.
+
+**\`side\` in sunrise-mod.toml.** Check it before you submit, a wrong one stops players from joining servers:
+- \`"client"\`: the mod only changes the player's own game (HUD, menus, keys, drawing, sounds). Any server accepts it.
+- \`"server"\`: all of it runs on the server side (commands, drops, mob rules) and it adds no block, item or other content, uses no client hook and sends nothing to the player's mod. It also works in single player, and players who join do not need it.
+- \`"both"\`: it adds blocks, items, mobs or other content, or its two sides talk to each other. Starling and Sunrise servers then refuse every player who does not have the same mod, and a player who has it cannot join servers without it. Use it only when it is needed.
+- A particle type, attribute or entity type of its own (\`register_particle_type\`, \`declare_attribute\`, \`declare_general_entity\`) needs \`"both"\`: with another side the game closes at startup. A mod that only changes what the player sees should use the game's own particles or draw its own.
+
+**Creative tabs.** A tab of the original (CreativeModeTab, FabricItemGroup) is a file, not code: \`data/<mod id>/sunrise/creative_tab/<name>.json\` with \`{ "title": "itemGroup.<mod id>.<name>", "icon": "<mod id>:<item>", "items": ["<mod id>:<item>", "<mod id>:<block>"] }\`. The title is a key of the lang files or plain English text, and the items show in the order of the list. To add items to a tab of the game, use the hook \`build_creative_mode_tab_contents\`.
 ${extra}${porting}
 ${corta(leia)}`);
   fs.mkdirSync(path.join(proj, 'docs'), { recursive: true });
