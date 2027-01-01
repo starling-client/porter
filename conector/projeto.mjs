@@ -11,7 +11,9 @@ const LETRAS = 'abcdefghjkmnpqrstuvwxyz23456789';
 const PODE_ESCREVER = /^(PROGRESS\.md|sunrise-mod\.toml|src\/(?:[a-z0-9_]+\/)*[a-z0-9_]+\.rs|(?:assets|data)(?:\/[a-z0-9_-][a-z0-9_.-]*){2,})$/;
 const PODE_APAGAR = /^(?:assets|data)\/(?!.*(?:^|\/)\.\.?(?:\/|$))[A-Za-z0-9_.\/ -]+$/;
 // Do sunrise-mod.toml so estas linhas mudam: licenca, autor e versao do jogo sao fixos.
-const semLivres = (t) => t.replaceAll('\r', '').split('\n').filter((l) => !/^(capabilities|description) = [^\n]*$/.test(l) && l.trim()).join('\n');
+const LIVRE = /^(?:(capabilities|description) = [^\n]*|(side) = "(?:client|server|both)")$/;
+// A linha repetida nao conta como livre: o arquivo nao abriria.
+const semLivres = (t) => { const ja = new Set(); return t.replaceAll('\r', '').split('\n').filter((l) => { const m = LIVRE.exec(l), nome = m?.[1] ?? m?.[2]; if (nome && !ja.has(nome)) { ja.add(nome); return false; } return l.trim(); }).join('\n'); };
 const MAX_ARQUIVO = 200_000, MAX_RECURSO = 1_000_000, MAX_ARQUIVOS = 80;
 
 export class Recusa extends Error {}
@@ -182,10 +184,10 @@ export function salvar(raiz, arquivos, apagar = []) {
   }
   for (const { path: caminho, content: conteudo, base64 } of arquivos) {
     const recurso = /^(?:assets|data)\//.test(caminho), max = recurso ? MAX_RECURSO : MAX_ARQUIVO;
-    if (!PODE_ESCREVER.test(caminho)) ruins.push(`${caminho}: files of any type can be saved in assets/<name>/ or data/<name>/ (the game only reads names with small letters, digits, _, - and .), and also PROGRESS.md, .rs files in src/ and the capabilities and description lines of sunrise-mod.toml.`);
+    if (!PODE_ESCREVER.test(caminho)) ruins.push(`${caminho}: files of any type can be saved in assets/<name>/ or data/<name>/ (the game only reads names with small letters, digits, _, - and .), and also PROGRESS.md, .rs files in src/ and the capabilities, description and side lines of sunrise-mod.toml.`);
     else if (caminho.endsWith('.png')) { const b = png(conteudo); if (typeof b === 'string') ruins.push(`${caminho}: ${b}.`); else imagens.set(caminho, b); }
     else if (base64) { const t = conteudo.replace(/\s+/g, ''); if (!recurso) ruins.push(`${caminho}: "base64" is only for files in assets/ or data/.`); else if (!/^[A-Za-z0-9+/]*={0,2}$/.test(t)) ruins.push(`${caminho}: the content is not base64.`); else imagens.set(caminho, Buffer.from(t, 'base64')); }
-    if (caminho === 'sunrise-mod.toml' && semLivres(conteudo) !== semLivres(ler(raiz, caminho))) ruins.push('sunrise-mod.toml: only the capabilities and description lines can change.');
+    if (caminho === 'sunrise-mod.toml' && semLivres(conteudo) !== semLivres(ler(raiz, caminho))) ruins.push('sunrise-mod.toml: only the capabilities, description and side lines can change (side is "client", "server" or "both").');
     if (caminho === DO_PORTER) ruins.push(`${caminho}: this file is part of the porter and cannot change. docs/FILES.md says how to use it.`);
     if (Buffer.byteLength(conteudo) > max) ruins.push(`${caminho}: is over ${max / 1000} KB.`);
     if (caminho.endsWith('.rs')) for (const [regra, nome] of PROIBIDO) if (regra.test(conteudo)) ruins.push(`${caminho}: cannot use ${nome} (not even in a comment). ${nome.startsWith('std::fs') ? 'To save files, use src/saved_files.rs: read docs/FILES.md.' : 'A mod does not need it.'}`);

@@ -262,7 +262,7 @@ export async function busca(p) {
 }
 
 /** "both" faz o servidor recusar quem nao tem o mod: so quando ele registra conteudo ou conversa pela rede. */
-const CONTEUDO = /\bRegistry\s*\.\s*register\w*\s*\(\s*(?:BuiltIn)?Registries\s*\.\s*(?:BLOCK|ITEM|ENTITY_TYPE|BLOCK_ENTITY_TYPE|FLUID|MENU|MOB_EFFECT|POTION|DATA_COMPONENT_TYPE)\b|\bDeferredRegister\s*\.\s*(?:create(?:Blocks|Items|Entities|DataComponents)\b|create\s*\(\s*(?:BuiltIn)?Registries\s*\.\s*(?:BLOCK|ITEM|ENTITY_TYPE|BLOCK_ENTITY_TYPE|FLUID|MENU|MOB_EFFECT|POTION|DATA_COMPONENT_TYPE)\b)|\b(?:PayloadTypeRegistry|RegisterPayloadHandlersEvent)\b/;
+const CONTEUDO = /\bRegistry\s*\.\s*register\w*\s*\(\s*(?:BuiltIn)?Registries\s*\.\s*(?:BLOCK|ITEM|ENTITY_TYPE|BLOCK_ENTITY_TYPE|FLUID|MENU|MOB_EFFECT|POTION|DATA_COMPONENT_TYPE)\b|\bDeferredRegister\s*\.\s*(?:create(?:Blocks|Items|Entities|DataComponents)\b|create\s*\(\s*(?:BuiltIn)?Registries\s*\.\s*(?:BLOCK|ITEM|ENTITY_TYPE|BLOCK_ENTITY_TYPE|FLUID|MENU|MOB_EFFECT|POTION|DATA_COMPONENT_TYPE)\b)|\b(?:PayloadTypeRegistry|RegisterPayloadHandlersEvent|CustomPacketPayload)\b|\bimport\s+(?:static\s+)?(?!net\.minecraft\.|[\w.]*ConnectionEvents)[\w.]*\bnetwork(?:ing)?\.|\b(?:Item|Block|BlockBehaviour)\s*\.\s*Properties\b|\bEntityType\s*\.\s*Builder\b/;
 export const lado = (java) => ([...java.values()].some((b) => CONTEUDO.test(String(b))) ? 'both' : 'client');
 
 const aspas = (s, n) => JSON.stringify(String(s).replace(/[\0-\x1f\x7f]+/g, ' ').trim().slice(0, n));

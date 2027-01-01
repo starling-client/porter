@@ -8,14 +8,14 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { LINUX, OPT, caixa } from './caixa.mjs';
-import { LINK, LINK_CF, busca, doCurseforge, escreve, ganchos, repoDe, lerJar, repositorio, versaoCf } from './github.mjs';
+import { LINK, LINK_CF, busca, doCurseforge, escreve, ganchos, lado, repoDe, lerJar, repositorio, versaoCf } from './github.mjs';
 import { DADOS, DEMOROU, Recusa, emTempo, poeArquivos } from './projeto.mjs';
 
 const RAIZ = path.join(import.meta.dirname, '..');
 export const HOPPER = process.env.PORTER_HOPPER ?? (LINUX ? path.join(OPT, 'hopper/hopper') : path.join(RAIZ, 'hopper/cli/hopper/hopper.exe'));
 const VINEFLOWER = process.env.PORTER_VINEFLOWER ?? (LINUX ? path.join(OPT, 'vineflower/vineflower.jar') : path.join(RAIZ, 'dl/vineflower/vineflower.jar'));
 // Aumentar quando o projeto inicial mudar: os guardados da versao antiga deixam de ser usados.
-const VERSAO = 'g7';
+const VERSAO = 'g8';
 const JOGO = '26.3', MAX_JAR = 20e6, MAX_JAVA = 800_000;
 // Bibliotecas que o mod traz copiadas dentro do proprio pacote (no JEI sao 2 de cada 3 classes): nao sao codigo dele.
 const EMBUTIDA = '(modshade|shaded|relocated|repackaged)';
@@ -172,6 +172,9 @@ async function monta(p, v, alvo) {
     const fontes = fontesDe(tmp, d, p.slug);
     for (const n of fontes) { const d = path.join(proj, 'original', n); fs.mkdirSync(path.dirname(d), { recursive: true }); fs.copyFileSync(path.join(tmp, 'java', n), d); }
     const fora = recursos(path.join(tmp, 'java'), proj);
+    // O Hopper marca "both" quando o mod nao diz nada. So fica assim se ele tem conteudo ou rede propria.
+    const toml = texto(proj, 'sunrise-mod.toml');
+    if (lado(new Map(fontes.map((n) => [n, fs.readFileSync(path.join(tmp, 'java', n))]))) === 'client') fs.writeFileSync(path.join(proj, 'sunrise-mod.toml'), toml.replace(/^side = "both"/m, 'side = "client"'));
     await termina(proj, alvo, p, v, h.s, jaresDentro(tmp), fora);
   } finally { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }); }
 }
