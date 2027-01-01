@@ -112,11 +112,14 @@ function opcoes(t) {
   for (const m of t.matchAll(FAIXA)) { const [min, max, passo, padrao] = m.slice(1).map((x) => Number(x.replaceAll('_', ''))); if (!(min < max && passo > 0 && passo <= max - min && padrao >= min && padrao <= max)) r.push([m.index, `SettingSpec::range takes min, max, step, default, in this order (${SOME}).`]); }
   return r;
 }
+// O jogo recusa estes registros num mod que nao e "both", e fecha ao abrir. A compilacao passa do mesmo jeito.
+const SO_BOTH = /\.\s*(register_particle_type|add_particle_type|declare_attribute|widen_attribute_bounds|declare_general_entity|register_consume_effect_type|register_holder_set_type|declare_datapack_registry)\s*(?:::\s*<[^;{]*?>\s*)?\(/g;
 export function reservados(raiz) {
-  const r = [];
+  const r = [], toml = listar(raiz).includes('sunrise-mod.toml') ? ler(raiz, 'sunrise-mod.toml') : null, lado = toml === null ? 'both' : toml.match(/^side = "(\w+)"/m)?.[1] ?? 'client';
   for (const n of listar(raiz).filter((x) => /^src\/.*\.rs$/.test(x))) {
     const t = ler(raiz, n).replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (x) => x.replace(/[^\n]/g, ' '));
     for (const [i, x] of opcoes(t)) r.push(`${n}:${t.slice(0, i).split('\n').length}: ${x}`);
+    if (lado !== 'both') for (const m of t.matchAll(SO_BOTH)) if (m[1] !== 'declare_datapack_registry' || lado === 'client') r.push(`${n}:${t.slice(0, m.index).split('\n').length}: ${m[1]} only works with side = "both" in sunrise-mod.toml. This mod has side = "${lado}", and with it the game closes at startup. If the mod only changes what the player sees, keep the side and do without this registration (for particles: use ones the game already has, or draw them yourself). Otherwise set side = "both": then the server and every player need the mod.`);
     for (const m of t.matchAll(RESERVADO)) r.push(`${n}:${t.slice(0, m.index).split('\n').length}: "${m[1]}" is a name the game keeps for itself, and with it the game closes at startup. Use another name (for example "My${m[1]}") here, wherever the texture or buffer is given to the pass, and in the shaders in assets/.`);
   }
   return r.join('\n');

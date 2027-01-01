@@ -15,7 +15,7 @@ const RAIZ = path.join(import.meta.dirname, '..');
 export const HOPPER = process.env.PORTER_HOPPER ?? (LINUX ? path.join(OPT, 'hopper/hopper') : path.join(RAIZ, 'hopper/cli/hopper/hopper.exe'));
 const VINEFLOWER = process.env.PORTER_VINEFLOWER ?? (LINUX ? path.join(OPT, 'vineflower/vineflower.jar') : path.join(RAIZ, 'dl/vineflower/vineflower.jar'));
 // Aumentar quando o projeto inicial mudar: os guardados da versao antiga deixam de ser usados.
-const VERSAO = 'g8';
+const VERSAO = 'g9';
 const JOGO = '26.3', MAX_JAR = 20e6, MAX_JAVA = 800_000;
 // Bibliotecas que o mod traz copiadas dentro do proprio pacote (no JEI sao 2 de cada 3 classes): nao sao codigo dele.
 const EMBUTIDA = '(modshade|shaded|relocated|repackaged)';
@@ -275,6 +275,7 @@ Mixins on the game's own functions are not available here: use hooks. If a featu
 - \`"client"\`: the mod only changes the player's own game (HUD, menus, keys, drawing, sounds). Any server accepts it.
 - \`"server"\`: all of it runs on the server side (commands, drops, mob rules) and it adds no block, item or other content, uses no client hook and sends nothing to the player's mod. It also works in single player, and players who join do not need it.
 - \`"both"\`: it adds blocks, items, mobs or other content, or its two sides talk to each other. Starling and Sunrise servers then refuse every player who does not have the same mod, and a player who has it cannot join servers without it. Use it only when it is needed.
+- A particle type, attribute or entity type of its own (\`register_particle_type\`, \`declare_attribute\`, \`declare_general_entity\`) needs \`"both"\`: with another side the game closes at startup. A mod that only changes what the player sees should use the game's own particles or draw its own.
 
 **Creative tabs.** A tab of the original (CreativeModeTab, FabricItemGroup) is a file, not code: \`data/<mod id>/sunrise/creative_tab/<name>.json\` with \`{ "title": "itemGroup.<mod id>.<name>", "icon": "<mod id>:<item>", "items": ["<mod id>:<item>", "<mod id>:<block>"] }\`. The title is a key of the lang files or plain English text, and the items show in the order of the list. To add items to a tab of the game, use the hook \`build_creative_mode_tab_contents\`.
 ${extra}${porting}
