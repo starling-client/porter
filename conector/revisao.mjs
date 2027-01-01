@@ -67,8 +67,8 @@ export function removeRevisor(conta, alvo) {
 export function equipe(conta) {
   const todos = revisores();
   if (!todos.has(conta)) return { members: [], invites: [] };
-  const members = [...todos].filter(([id]) => dentro(todos, id, conta)).map(([id, r]) => ({ id, ...r }));
-  const x = estado(), invites = Object.entries(x.invites).filter(([, i]) => i.expires_at > Date.now() && todos.has(i.parent) && dentro(todos, i.parent, conta)).map(([id, i]) => ({ id, ...i }));
+  const raiz = ROOTS.has(conta), members = [...todos].filter(([id]) => raiz || dentro(todos, id, conta)).map(([id, r]) => ({ id, ...r }));
+  const x = estado(), invites = Object.entries(x.invites).filter(([, i]) => i.expires_at > Date.now() && todos.has(i.parent) && (raiz || dentro(todos, i.parent, conta))).map(([id, i]) => ({ id, ...i }));
   return { members, invites };
 }
 export function removeConvite(conta, id) {
@@ -159,8 +159,10 @@ export function montaRevisao(app, base) {
   app.get('/review/team', (req, res) => {
     const { members, invites } = equipe(achaSessao(req).s.conta), byId = new Map(members.map((m) => [m.id, m]));
     const ordered = [], walk = (parent, depth) => { for (const m of members.filter((x) => x.parent === parent)) { ordered.push({ ...m, depth }); walk(m.id, depth + 1); } };
-    const self = achaSessao(req).s.conta, me = byId.get(self); ordered.push({ ...me, depth: 0 }); walk(self, 1);
-    pagina(req, res, (t) => `<p><a href="/review">${t.back}</a></p><h1>${t.team}</h1><h2>${t.invite}</h2><form method="post" action="/review/team/invite"><label>${t.name}<input name="name" required maxlength="80" autocomplete="off"></label><button class="p">${t.create}</button></form><h2>${t.members}</h2>${ordered.map((m) => `<p>${'　'.repeat(m.depth)}<b>${E(m.name)}</b> <span class="s">${m.root ? t.root : E(m.id)}</span>${m.id !== self && !m.root ? `<form method="post" action="/review/team/remove"><input type="hidden" name="id" value="${E(m.id)}"><button>${t.remove}</button></form>` : ''}</p>`).join('')}${invites.length ? `<h2>${t.pending}</h2>${invites.map((i) => `<p>${E(i.name)} <span class="s">${E(byId.get(i.parent)?.name ?? '')}</span><form method="post" action="/review/team/cancel"><input type="hidden" name="id" value="${E(i.id)}"><button>${t.cancel}</button></form></p>`).join('')}` : ''}`);
+    const self = achaSessao(req).s.conta, me = byId.get(self);
+    if (ROOTS.has(self)) for (const root of members.filter((m) => m.root)) { ordered.push({ ...root, depth: 0 }); walk(root.id, 1); }
+    else { ordered.push({ ...me, depth: 0 }); walk(self, 1); }
+    pagina(req, res, (t) => `<p><a href="/review">${t.back}</a></p><h1>${t.team}</h1><h2>${t.invite}</h2><form method="post" action="/review/team/invite"><label>${t.name}<input name="name" required maxlength="80" autocomplete="off"></label><button class="p">${t.create}</button></form><h2>${t.members}</h2>${ordered.map((m) => `<p>${'　'.repeat(m.depth)}<b>${E(m.name)}</b> <span class="s">${m.root ? t.root : E(m.id)}</span>${m.id !== self && !m.root && sob(byId, m.id, self) ? `<form method="post" action="/review/team/remove"><input type="hidden" name="id" value="${E(m.id)}"><button>${t.remove}</button></form>` : ''}</p>`).join('')}${invites.length ? `<h2>${t.pending}</h2>${invites.map((i) => `<p>${E(i.name)} <span class="s">${E(byId.get(i.parent)?.name ?? '')}</span>${sob(byId, i.parent, self) || i.parent === self ? `<form method="post" action="/review/team/cancel"><input type="hidden" name="id" value="${E(i.id)}"><button>${t.cancel}</button></form>` : ''}</p>`).join('')}` : ''}`);
   });
   app.post('/review/team/invite', formulario, (req, res) => {
     if (req.get('origin') !== base.origin) return res.status(403).end();
