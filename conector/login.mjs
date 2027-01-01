@@ -8,7 +8,7 @@ import { InvalidClientMetadataError, InvalidGrantError, InvalidRequestError, Inv
 import { getOAuthProtectedResourceMetadataUrl, mcpAuthRouter } from '@modelcontextprotocol/sdk/server/auth/router.js';
 import { entraPessoa } from './pessoas.mjs';
 import { DADOS } from './projeto.mjs';
-import { abreSessao } from './revisao.mjs';
+import { abreSessao, aceitaConvite, conviteValido } from './revisao.mjs';
 
 const DIA = 86_400_000, ACESSO = DIA, RENOVA = 365 * DIA, FOLGA = 300_000;
 const novo = () => randomBytes(32).toString('base64url');
@@ -197,11 +197,13 @@ export function montaLogin(app, base) {
     res.set('cache-control', 'no-store').redirect(303, u.href);
   };
   // A pagina de revisao usa a mesma entrada do Discord, mas nunca da acesso ao conector.
-  app.post('/login/review', (req, res) => {
+  app.post('/login/review', formulario, (req, res) => {
     limpa();
     if (!ativos().includes('discord') || pedidos.size > 5000) return falha(req, res);
+    const convite = String(req.body.invite ?? '');
+    if (convite && !conviteValido(convite)) return falha(req, res);
     const id = novo(), navegador = cookie(req) ?? novo();
-    pedidos.set(id, { revisao: true, navegador, ate: Date.now() + 900_000 });
+    pedidos.set(id, { revisao: true, convite, navegador, ate: Date.now() + 900_000 });
     res.cookie('porter_login', navegador, { httpOnly: true, secure: base.protocol === 'https:', sameSite: 'lax', maxAge: 900_000, path: '/login' });
     vai(res, 'discord', id);
   });
@@ -221,7 +223,8 @@ export function montaLogin(app, base) {
       if (typeof conta !== 'string' || !conta) throw new Error(`${s} nao disse quem e`);
       if (p.revisao) {
         pedidos.delete(id);
-        return s === 'discord' && abreSessao(res, conta, base.protocol === 'https:') ? res.redirect(303, '/review') : falha(req, res);
+        const aceito = s === 'discord' && (!p.convite || aceitaConvite(conta, p.convite));
+        return aceito && abreSessao(res, conta, base.protocol === 'https:') ? res.redirect(303, '/review') : falha(req, res);
       }
       // Guarda um codigo que so este servidor sabe calcular, nao o numero da conta.
       termina(res, id, p, entraPessoa(createHmac('sha256', dados().chave).update(`${s}:${conta}`).digest('hex')));

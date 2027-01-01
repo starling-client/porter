@@ -5,18 +5,31 @@ import * as path from 'node:path';
 import { antes as feitoAntes, envios, gravaFicha } from './biblioteca.mjs';
 import { guardaChave, temChave } from './github.mjs';
 import { pedidos } from './pedidos.mjs';
-import { imagem, listar } from './projeto.mjs';
+import { DADOS, imagem, listar } from './projeto.mjs';
 import { blocoDeUso } from './uso.mjs';
 
 // PORTER_REVISORES=<id do Discord>:<nome>,...  Quem nao esta aqui nao entra.
-const REVISORES = new Map((process.env.PORTER_REVISORES ?? '').split(',').filter(Boolean).map((x) => { const i = x.indexOf(':'); return [x.slice(0, i), x.slice(i + 1)]; }));
+const ROOTS = new Map((process.env.PORTER_REVISORES ?? '').split(',').filter(Boolean).map((x) => { const i = x.indexOf(':'); return [x.slice(0, i), x.slice(i + 1)]; }).filter(([id, nome]) => id && nome));
+const ARQUIVO_EQUIPE = path.join(DADOS, 'reviewers.json');
+const estado = () => {
+  try { const x = JSON.parse(fs.readFileSync(ARQUIVO_EQUIPE, 'utf8')); return { reviewers: x.reviewers ?? {}, invites: x.invites ?? {} }; }
+  catch { return { reviewers: {}, invites: {} }; }
+};
+const salvaEstado = (x) => { fs.mkdirSync(DADOS, { recursive: true }); fs.writeFileSync(`${ARQUIVO_EQUIPE}.novo`, JSON.stringify(x, null, 2)); fs.renameSync(`${ARQUIVO_EQUIPE}.novo`, ARQUIVO_EQUIPE); };
+const revisores = () => {
+  const x = estado(), todos = new Map(Object.entries(x.reviewers).filter(([, r]) => r?.active !== false).map(([id, r]) => [id, r]));
+  for (const [id, nome] of ROOTS) todos.set(id, { name: nome, parent: null, root: true });
+  return todos;
+};
+const sob = (todos, pessoa, ancestral) => { let p = todos.get(pessoa)?.parent; while (p) { if (p === ancestral) return true; p = todos.get(p)?.parent; } return false; };
+const dentro = (todos, alvo, pessoa) => alvo === pessoa || sob(todos, alvo, pessoa);
 const sessoes = new Map(), DURA = 12 * 3_600_000;
 const resumo = (t) => createHash('sha256').update(t).digest('hex');
 const E = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 /** Depois do Discord dizer quem e. false se a pessoa nao revisa. */
 export function abreSessao(res, conta, seguro) {
-  if (!REVISORES.has(conta)) return false;
+  if (!revisores().has(conta)) return false;
   for (const [k, s] of sessoes) if (s.ate < Date.now()) sessoes.delete(k);
   const t = randomBytes(32).toString('base64url');
   sessoes.set(resumo(t), { conta, ate: Date.now() + DURA });
@@ -25,13 +38,52 @@ export function abreSessao(res, conta, seguro) {
 }
 const achaSessao = (req) => {
   const t = /(?:^|;\s*)porter_review=([\w-]+)/.exec(req.get('cookie') ?? '')?.[1], s = t && sessoes.get(resumo(t));
-  return s && s.ate > Date.now() && REVISORES.has(s.conta) ? { t, s } : null;
+  return s && s.ate > Date.now() && revisores().has(s.conta) ? { t, s } : null;
 };
-const quem = (req) => { const sessao = achaSessao(req); return sessao ? REVISORES.get(sessao.s.conta) : null; };
+const quem = (req) => { const sessao = achaSessao(req); return sessao ? revisores().get(sessao.s.conta)?.name : null; };
+
+export function criaConvite(conta, nome) {
+  const todos = revisores(); if (!todos.has(conta) || !nome?.trim()) return null;
+  const token = randomBytes(32).toString('base64url'), x = estado();
+  x.invites[resumo(token)] = { parent: conta, name: nome.trim().slice(0, 80), expires_at: Date.now() + 7 * 86_400_000 };
+  salvaEstado(x); return token;
+}
+export function aceitaConvite(conta, token) {
+  if (typeof token !== 'string' || !/^[\w-]{40,50}$/.test(token)) return false;
+  const x = estado(), k = resumo(token), convite = x.invites[k], todos = revisores();
+  if (!convite || convite.expires_at < Date.now() || !todos.has(convite.parent)) return false;
+  delete x.invites[k];
+  if (!todos.has(conta)) x.reviewers[conta] = { name: convite.name, parent: convite.parent, active: true, created_at: new Date().toISOString() };
+  salvaEstado(x); return todos.has(conta) || Boolean(x.reviewers[conta]);
+}
+export function removeRevisor(conta, alvo) {
+  const todos = revisores();
+  if (!todos.has(conta) || !todos.has(alvo) || ROOTS.has(alvo) || !sob(todos, alvo, conta)) return false;
+  const x = estado(), removidos = [...todos.keys()].filter((id) => dentro(todos, id, alvo));
+  for (const id of removidos) if (x.reviewers[id]) x.reviewers[id].active = false;
+  for (const [k, i] of Object.entries(x.invites)) if (removidos.includes(i.parent)) delete x.invites[k];
+  salvaEstado(x); return true;
+}
+export function equipe(conta) {
+  const todos = revisores();
+  if (!todos.has(conta)) return { members: [], invites: [] };
+  const members = [...todos].filter(([id]) => dentro(todos, id, conta)).map(([id, r]) => ({ id, ...r }));
+  const x = estado(), invites = Object.entries(x.invites).filter(([, i]) => i.expires_at > Date.now() && todos.has(i.parent) && dentro(todos, i.parent, conta)).map(([id, i]) => ({ id, ...i }));
+  return { members, invites };
+}
+export function removeConvite(conta, id) {
+  const x = estado(), i = x.invites[id], todos = revisores();
+  if (!i || !todos.has(conta) || !todos.has(i.parent) || !dentro(todos, i.parent, conta)) return false;
+  delete x.invites[id]; salvaEstado(x); return true;
+}
+export function conviteValido(token) {
+  if (typeof token !== 'string' || !/^[\w-]{40,50}$/.test(token)) return false;
+  const i = estado().invites[resumo(token)]; return Boolean(i && i.expires_at > Date.now() && revisores().has(i.parent));
+}
 
 const T = {
-  en: { ped: 'What is missing in Starling', pednota: 'Written by the AI of whoever is porting. Newest first.', pednada: 'No requests yet.', pedmain: 'main part of the mod', cf: 'CurseForge key', cfsim: 'A key is saved. Paste another one to replace it.', cfnao: 'No key yet: CurseForge links do not work.', cfg: 'Save key', cfr: { guardada: 'Key saved.', recusada: 'CurseForge did not accept this key. Nothing changed.', fora: 'CurseForge did not answer. Nothing changed; try again.' }, t: 'Port review', entra: 'Sign in with Discord', sair: 'Log out', so: 'Only reviewers can open this page.', fila: 'To review', feito: 'Written with', semia: 'AI not recorded', diz: 'the AI says it is', semmod: 'model not stated', app: 'unknown app', conf: 'app name not verified', arqs: 'files saved', feitos: 'Done', nada: 'Nothing here right now.', volta: 'All ports', por: 'by', notas: 'Notes from the port', ia: 'Automatic review', teste: 'Test file', como: 'In the launcher open Mods, paste this link in the search box and tap Import .smod. Then start the game, open Mods and tap Compile.', semteste: 'This version has no test file.', codigo: 'Code', cont: 'Continues', cred: 'Credits:', novo: 'changed since the last version', orig: 'Original Java', resto: 'Other files', imgs: 'Images', dec: 'Decision', testei: 'I tested this version in the game', com: 'Comment for the author (required to send back)', ap: 'Approve', dev: 'Send back', falta: 'To approve, tick that you tested it in the game.', faltac: 'To send back, write what has to change.', velho: 'Someone already decided this port, or a newer version arrived.', ajuste: 'small fixes asked', par: { approved: 'AI review: no problem found', held: 'AI review: needs changes' }, pa: 'For the author', bu: 'Problems', jo: 'Test in the game', se: 'Safety', fi: 'Compared with the original', est: { waiting: 'waiting', approved: 'code reviewed, test it in the game', held: 'sent back', accepted: 'approved', replaced: 'replaced by a newer version' } },
-  pt: { ped: 'O que falta no Starling', pednota: 'Escrito pela IA de quem está portando. Os mais novos primeiro.', pednada: 'Nenhum pedido ainda.', pedmain: 'parte principal do mod', cf: 'Chave do CurseForge', cfsim: 'Já existe uma chave guardada. Cole outra para trocar.', cfnao: 'Ainda sem chave: links do CurseForge não funcionam.', cfg: 'Guardar chave', cfr: { guardada: 'Chave guardada.', recusada: 'O CurseForge não aceitou esta chave. Nada mudou.', fora: 'O CurseForge não respondeu. Nada mudou; tente de novo.' }, t: 'Revisão de ports', entra: 'Entrar com Discord', sair: 'Sair', so: 'Só quem revisa pode abrir esta página.', fila: 'Para revisar', feito: 'Escrito com', semia: 'IA não registrada', diz: 'a IA diz ser', semmod: 'modelo não informado', app: 'aplicativo desconhecido', conf: 'nome do aplicativo não confirmado', arqs: 'arquivos salvos', feitos: 'Resolvidos', nada: 'Nada aqui agora.', volta: 'Todos os ports', por: 'por', notas: 'Notas do port', ia: 'Revisão automática', teste: 'Arquivo de teste', como: 'No launcher abra Mods, cole este link na busca e toque em Import .smod. Depois inicie o jogo, abra Mods e toque em Compile.', semteste: 'Esta versão não tem arquivo de teste.', codigo: 'Código', cont: 'Continua', cred: 'Créditos:', novo: 'mudou desde a última versão', orig: 'Java original', resto: 'Outros arquivos', imgs: 'Imagens', dec: 'Decisão', testei: 'Testei esta versão no jogo', com: 'Comentário para o autor (obrigatório para devolver)', ap: 'Aprovar', dev: 'Devolver', falta: 'Para aprovar, marque que testou no jogo.', faltac: 'Para devolver, escreva o que precisa mudar.', velho: 'Alguém já decidiu este port, ou chegou uma versão mais nova.', ajuste: 'com ajustes pedidos', par: { approved: 'Revisão por IA: nenhum problema', held: 'Revisão por IA: precisa mudar' }, pa: 'Para o autor', bu: 'Problemas', jo: 'Testar no jogo', se: 'Segurança', fi: 'Comparado com o original', est: { waiting: 'esperando', approved: 'código revisado, falta testar no jogo', held: 'devolvido', accepted: 'aprovado', replaced: 'trocado por uma versão mais nova' } },
+  en: { ped: 'What is missing in Starling', pednota: 'Written by the AI of whoever is porting. Newest first.', pednada: 'No requests yet.', pedmain: 'main part of the mod', cf: 'CurseForge key', cfsim: 'A key is saved. Paste another one to replace it.', cfnao: 'No key yet: CurseForge links do not work.', cfg: 'Save key', cfr: { guardada: 'Key saved.', recusada: 'CurseForge did not accept this key. Nothing changed.', fora: 'CurseForge did not answer. Nothing changed; try again.' }, t: 'Port review', entra: 'Sign in with Discord', sair: 'Log out', so: 'Only reviewers can open this page.', fila: 'To review', feito: 'Written with', semia: 'AI not recorded', diz: 'the AI says it is', semmod: 'model not stated', app: 'unknown app', conf: 'app name not verified', arqs: 'files saved', feitos: 'Done', nada: 'Nothing here right now.', volta: 'All ports', por: 'by', notas: 'Notes from the port', ia: 'Automatic review', teste: 'Test file', como: 'In the launcher open Mods, paste this link in the search box and tap Import .smod. Then start the game, open Mods and tap Compile.', semteste: 'This version has no test file.', codigo: 'Code', cont: 'Continues', cred: 'Credits:', novo: 'changed since the last version', orig: 'Original Java', resto: 'Other files', imgs: 'Images', dec: 'Decision', testei: 'I tested this version in the game', com: 'Comment for the author (required to send back)', ap: 'Approve', dev: 'Send back', falta: 'To approve, tick that you tested it in the game.', faltac: 'To send back, write what has to change.', velho: 'Someone already decided this port, or a newer version arrived.', ajuste: 'small fixes asked', par: { approved: 'AI review: no problem found', held: 'AI review: needs changes' }, pa: 'For the author', bu: 'Problems', jo: 'Test in the game', se: 'Safety', fi: 'Compared with the original', est: { waiting: 'waiting', approved: 'code reviewed, test it in the game', held: 'sent back', accepted: 'approved', replaced: 'replaced by a newer version' }, team: 'Manage reviewers', invite: 'Invite reviewer', name: 'Name to show', create: 'Create invite link', pending: 'Pending invites', members: 'Reviewers', remove: 'Remove branch', root: 'Root reviewer', invalid: 'That invite is invalid, expired, or has already been used.', made: 'Invite link (share it with the reviewer)', back: 'Back to review', cancel: 'Cancel invite' },
+  pt: { ped: 'O que falta no Starling', pednota: 'Escrito pela IA de quem está portando. Os mais novos primeiro.', pednada: 'Nenhum pedido ainda.', pedmain: 'parte principal do mod', cf: 'Chave do CurseForge', cfsim: 'Já existe uma chave guardada. Cole outra para trocar.', cfnao: 'Ainda sem chave: links do CurseForge não funcionam.', cfg: 'Guardar chave', cfr: { guardada: 'Chave guardada.', recusada: 'O CurseForge não aceitou esta chave. Nada mudou.', fora: 'O CurseForge não respondeu. Nada mudou; tente de novo.' }, t: 'Revisão de ports', entra: 'Entrar com Discord', sair: 'Sair', so: 'Só quem revisa pode abrir esta página.', fila: 'Para revisar', feito: 'Escrito com', semia: 'IA não registrada', diz: 'a IA diz ser', semmod: 'modelo não informado', app: 'aplicativo desconhecido', conf: 'nome do aplicativo não confirmado', arqs: 'arquivos salvos', feitos: 'Resolvidos', nada: 'Nada aqui agora.', volta: 'Todos os ports', por: 'por', notas: 'Notas do port', ia: 'Revisão automática', teste: 'Arquivo de teste', como: 'No launcher abra Mods, cole este link na busca e toque em Import .smod. Depois inicie o jogo, abra Mods e toque em Compile.', semteste: 'Esta versão não tem arquivo de teste.', codigo: 'Código', cont: 'Continua', cred: 'Créditos:', novo: 'mudou desde a última versão', orig: 'Java original', resto: 'Outros arquivos', imgs: 'Imagens', dec: 'Decisão', testei: 'Testei esta versão no jogo', com: 'Comentário para o autor (obrigatório para devolver)', ap: 'Aprovar', dev: 'Devolver', falta: 'Para aprovar, marque que testou no jogo.', faltac: 'Para devolver, escreva o que precisa mudar.', velho: 'Alguém já decidiu este port, ou chegou uma versão mais nova.', ajuste: 'com ajustes pedidos', par: { approved: 'Revisão por IA: nenhum problema', held: 'Revisão por IA: precisa mudar' }, pa: 'Para o autor', bu: 'Problemas', jo: 'Testar no jogo', se: 'Segurança', fi: 'Comparado com o original', est: { waiting: 'esperando', approved: 'código revisado, falta testar no jogo', held: 'devolvido', accepted: 'aprovado', replaced: 'trocado por uma versão mais nova' }, team: 'Gerenciar revisores', invite: 'Convidar revisor', name: 'Nome para mostrar', create: 'Criar link de convite', pending: 'Convites pendentes', members: 'Revisores', remove: 'Remover ramo', root: 'Revisor raiz', invalid: 'Este convite é inválido, expirou ou já foi usado.', made: 'Link de convite (envie ao revisor)', back: 'Voltar à revisão', cancel: 'Cancelar convite' },
 };
 const idioma = (req) => (/^\s*pt/i.test(req.get('accept-language') ?? '') ? 'pt' : 'en');
 function pagina(req, res, corpo, status = 200) {
@@ -83,6 +135,10 @@ function blocoDePedidos(t) {
 
 export function montaRevisao(app, base) {
   const formulario = (req, _, next) => { let s = ''; req.setEncoding('utf8'); req.on('data', (d) => { if (s.length < 40_000) s += d; }); req.on('end', () => { req.body = Object.fromEntries(new URLSearchParams(s)); next(); }); };
+  app.get('/review/invite/:token', (req, res) => {
+    if (!conviteValido(req.params.token)) return pagina(req, res, (t) => `<h1>${t.t}</h1><p>${t.invalid}</p>`, 400);
+    return pagina(req, res, (t) => `<h1>${t.invite}</h1><p>${t.so}</p><form method="post" action="/login/review"><input type="hidden" name="invite" value="${E(req.params.token)}"><button class="p">${t.entra}</button></form>`);
+  });
   app.use('/review', (req, res, next) => {
     req.revisor = quem(req);
     if (req.revisor) return next();
@@ -97,7 +153,30 @@ export function montaRevisao(app, base) {
   });
   app.get('/review', (req, res) => {
     const todos = envios().filter((e) => e.status !== 'replaced').reverse(), fila = todos.filter((e) => NA_FILA.includes(e.status)), resto = todos.filter((e) => !fila.includes(e)).slice(0, 100);
-    pagina(req, res, (t) => `<h1>${t.t}</h1><p class="s">${E(req.revisor)}</p><form method="post" action="/review/logout"><button>${t.sair}</button></form><h2>${t.fila}</h2>${fila.reverse().map((e) => linha(t, e)).join('') || `<p class="s">${t.nada}</p>`}<h2>${t.feitos}</h2>${resto.map((e) => linha(t, e)).join('') || `<p class="s">${t.nada}</p>`}${blocoDePedidos(t)}${blocoDeUso(idioma(req))}<details><summary>${t.cf}</summary><p class="s">${temChave() ? t.cfsim : t.cfnao}</p><form method="post" action="/review/curseforge"><label>${t.cf}<input type="password" name="key" autocomplete="off" required maxlength="200"></label><button>${t.cfg}</button></form></details>`);
+    pagina(req, res, (t) => `<h1>${t.t}</h1><p class="s">${E(req.revisor)}</p><p><a href="/review/team">${t.team}</a></p><form method="post" action="/review/logout"><button>${t.sair}</button></form><h2>${t.fila}</h2>${fila.reverse().map((e) => linha(t, e)).join('') || `<p class="s">${t.nada}</p>`}<h2>${t.feitos}</h2>${resto.map((e) => linha(t, e)).join('') || `<p class="s">${t.nada}</p>`}${blocoDePedidos(t)}${blocoDeUso(idioma(req))}<details><summary>${t.cf}</summary><p class="s">${temChave() ? t.cfsim : t.cfnao}</p><form method="post" action="/review/curseforge"><label>${t.cf}<input type="password" name="key" autocomplete="off" required maxlength="200"></label><button>${t.cfg}</button></form></details>`);
+  });
+  app.get('/review/team', (req, res) => {
+    const { members, invites } = equipe(achaSessao(req).s.conta), byId = new Map(members.map((m) => [m.id, m]));
+    const ordered = [], walk = (parent, depth) => { for (const m of members.filter((x) => x.parent === parent)) { ordered.push({ ...m, depth }); walk(m.id, depth + 1); } };
+    const self = achaSessao(req).s.conta, me = byId.get(self); ordered.push({ ...me, depth: 0 }); walk(self, 1);
+    pagina(req, res, (t) => `<p><a href="/review">${t.back}</a></p><h1>${t.team}</h1><h2>${t.invite}</h2><form method="post" action="/review/team/invite"><label>${t.name}<input name="name" required maxlength="80" autocomplete="off"></label><button class="p">${t.create}</button></form><h2>${t.members}</h2>${ordered.map((m) => `<p>${'　'.repeat(m.depth)}<b>${E(m.name)}</b> <span class="s">${m.root ? t.root : E(m.id)}</span>${m.id !== self && !m.root ? `<form method="post" action="/review/team/remove"><input type="hidden" name="id" value="${E(m.id)}"><button>${t.remove}</button></form>` : ''}</p>`).join('')}${invites.length ? `<h2>${t.pending}</h2>${invites.map((i) => `<p>${E(i.name)} <span class="s">${E(byId.get(i.parent)?.name ?? '')}</span><form method="post" action="/review/team/cancel"><input type="hidden" name="id" value="${E(i.id)}"><button>${t.cancel}</button></form></p>`).join('')}` : ''}`);
+  });
+  app.post('/review/team/invite', formulario, (req, res) => {
+    if (req.get('origin') !== base.origin) return res.status(403).end();
+    const nome = String(req.body.name ?? '').trim().replace(/[\x00-\x1f\x7f]/g, '').slice(0, 80), token = criaConvite(achaSessao(req).s.conta, nome);
+    if (!token) return res.status(400).end();
+    const url = `${base.origin}/review/invite/${token}`;
+    return pagina(req, res, (t) => `<p><a href="/review/team">${t.back}</a></p><h1>${t.invite}</h1><p>${t.made}</p><p class="x"><a href="${E(url)}">${E(url)}</a></p>`);
+  });
+  app.post('/review/team/remove', formulario, (req, res) => {
+    if (req.get('origin') !== base.origin) return res.status(403).end();
+    if (!removeRevisor(achaSessao(req).s.conta, String(req.body.id ?? ''))) return res.status(403).end();
+    return res.redirect(303, '/review/team');
+  });
+  app.post('/review/team/cancel', formulario, (req, res) => {
+    if (req.get('origin') !== base.origin) return res.status(403).end();
+    if (!removeConvite(achaSessao(req).s.conta, String(req.body.id ?? ''))) return res.status(403).end();
+    return res.redirect(303, '/review/team');
   });
   // A chave entra por aqui e nunca volta para a tela nem para o registro.
   app.post('/review/curseforge', formulario, async (req, res) => {
