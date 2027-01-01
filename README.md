@@ -25,7 +25,7 @@ People connect this small web service to Claude, and it helps them port Java mod
    With nginx, use `proxy_set_header Host $host;`, `proxy_set_header X-Forwarded-For $remote_addr;`, `client_max_body_size 3m;` and `proxy_read_timeout 120s;`.
 5. **Check:** open `https://port.yourdomain.com/review` and sign in with Discord.
 
-Set `PORTER_REVISORES` in `porter.env` to the root reviewers' Discord user IDs and display names, comma-separated as `ID:name`. Root reviewers can open **Manage reviewers** from `/review` to invite people and remove reviewers in their branch. Invitees sign in with Discord to accept; invite links expire after seven days and can be used once. Reviewer membership is stored in `/var/lib/porter/dados/reviewers.json`.
+Set `PORTER_REVISORES` in `porter.env` to the root reviewers' Discord user IDs and display names, comma-separated as `ID:name`. Reviewers can open **Manage reviewers** from `/review` to add another reviewer by Discord user ID and display name, remove reviewers in their branch, or allow/disable invite permission for reviewers they added directly. Added reviewers can then sign in at `/review` with Discord. Reviewer membership and invite permissions are stored in `/var/lib/porter/dados/reviewers.json`.
 
 If you use Cloudflare, turn off bot challenges for this subdomain, or Claude cannot connect.
 
