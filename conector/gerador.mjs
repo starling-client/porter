@@ -267,6 +267,13 @@ This guide was made automatically from ${v.de ?? 'the mod\'s file'} (version ${v
 
 Settings of the original: make them mod settings, which the game saves and shows in its menu (look up "setting"). Anything else it keeps between sessions, such as a config file or data of a world: save it with src/saved_files.rs, read docs/FILES.md.
 Mixins on the game's own functions are not available here: use hooks. If a feature has no hook, that is a known difference.
+
+**\`side\` in sunrise-mod.toml.** Check it before you submit, a wrong one stops players from joining servers:
+- \`"client"\`: the mod only changes the player's own game (HUD, menus, keys, drawing, sounds). Any server accepts it.
+- \`"server"\`: all of it runs on the server side (commands, drops, mob rules) and it adds no block, item or other content, uses no client hook and sends nothing to the player's mod. It also works in single player, and players who join do not need it.
+- \`"both"\`: it adds blocks, items, mobs or other content, or its two sides talk to each other. Starling and Sunrise servers then refuse every player who does not have the same mod, and a player who has it cannot join servers without it. Use it only when it is needed.
+
+**Creative tabs.** A tab of the original (CreativeModeTab, FabricItemGroup) is a file, not code: \`data/<mod id>/sunrise/creative_tab/<name>.json\` with \`{ "title": "itemGroup.<mod id>.<name>", "icon": "<mod id>:<item>", "items": ["<mod id>:<item>", "<mod id>:<block>"] }\`. The title is a key of the lang files or plain English text, and the items show in the order of the list. To add items to a tab of the game, use the hook \`build_creative_mode_tab_contents\`.
 ${extra}${porting}
 ${corta(leia)}`);
   fs.mkdirSync(path.join(proj, 'docs'), { recursive: true });

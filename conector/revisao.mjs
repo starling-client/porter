@@ -17,8 +17,10 @@ const estado = () => {
 };
 const salvaEstado = (x) => { fs.mkdirSync(DADOS, { recursive: true }); fs.writeFileSync(`${ARQUIVO_EQUIPE}.novo`, JSON.stringify(x, null, 2)); fs.renameSync(`${ARQUIVO_EQUIPE}.novo`, ARQUIVO_EQUIPE); };
 const revisores = () => {
-  const x = estado(), todos = new Map(Object.entries(x.reviewers).filter(([, r]) => r?.active !== false).map(([id, r]) => [id, r]));
-  for (const [id, nome] of ROOTS) todos.set(id, { name: nome, parent: null, root: true });
+  // So conta quem chega a um revisor raiz: se a raiz sai, os convidados dela saem junto, e nao ha como a lista dar a volta em si mesma.
+  const ativos = Object.entries(estado().reviewers).filter(([, r]) => r && r.active !== false);
+  const todos = new Map([...ROOTS].map(([id, nome]) => [id, { name: nome, parent: null, root: true }]));
+  for (let antes = 0; antes < todos.size;) { antes = todos.size; for (const [id, r] of ativos) if (!todos.has(id) && todos.has(r.parent)) todos.set(id, r); }
   return todos;
 };
 const sob = (todos, pessoa, ancestral) => { let p = todos.get(pessoa)?.parent; while (p) { if (p === ancestral) return true; p = todos.get(p)?.parent; } return false; };
